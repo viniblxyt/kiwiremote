@@ -1,0 +1,129 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+
+namespace KiwiRemote
+{
+    /// <summary>Mantém o PC conectado à ponte: avisa que está online, recebe comandos e devolve os resultados.</summary>
+    internal static class Remote
+    {
+        public static volatile bool Running;
+        public static volatile bool Acting;
+        public static volatile bool Online;
+        public static volatile string LastError = "";
+        public static event Action Changed;
+
+        static Thread thread;
+        static readonly AutoResetEvent wake = new AutoResetEvent(false);
+        static int generation;
+
+        static void Notify() { try { Changed?.Invoke(); } catch { } }
+
+        public static void Start()
+        {
+            var c = Config.Current;
+            if (!c.Enabled) { c.Enabled = true; c.Save(); }
+            if (Running) return;
+            Running = true;
+            int gen = Interlocked.Increment(ref generation);
+            thread = new Thread(() => Loop(gen)) { IsBackground = true, Name = "KiwiRemote-loop" };
+            thread.Start();
+            Notify();
+        }
+
+        /// <summary>Para tudo na hora: desliga o controle, some da lista da IA e descarta comandos pendentes.</summary>
+        public static void StopAll()
+        {
+            var c = Config.Current;
+            c.Enabled = false; c.Save();
+            Interlocked.Increment(ref generation);
+            Running = false; Acting = false; Online = false;
+            wake.Set();
+            var server = c.Server; var token = c.Token;
+            ThreadPool.QueueUserWorkItem(_ => { try { Http.Post(server + "/app/off", new Dictionary<string, object>(), token, 10000); } catch { } });
+            Notify();
+        }
+
+        /// <summary>Avisa a ponte que um endereço antigo saiu do ar (depois de gerar um novo).</summary>
+        public static void Retire(string oldToken)
+        {
+            var server = Config.Current.Server;
+            ThreadPool.QueueUserWorkItem(_ => { try { Http.Post(server + "/app/off", new Dictionary<string, object>(), oldToken, 10000); } catch { } });
+            wake.Set();
+        }
+
+        public static void Poke() => wake.Set();
+
+        static long Now => DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond;
+
+        static void Loop(int gen)
+        {
+            var results = new List<object>();
+            int fails = 0;
+            long fastUntil = 0, lastCmd = 0;
+            while (Running && gen == Volatile.Read(ref generation))
+            {
+                var c = Config.Current;
+                var img = Device.ImageSize;
+                var hb = new Dictionary<string, object>
+                {
+                    { "name", c.Name }, { "platform", "windows" }, { "w", img.Width }, { "h", img.Height },
+                    { "links", c.LinksCopy().Select(l => l.Channel).ToArray() }, { "acting", Acting },
+                };
+                var body = new Dictionary<string, object> { { "hb", hb } };
+                if (results.Count > 0) body["results"] = results.ToArray();
+
+                Dictionary<string, object> res;
+                try
+                {
+                    res = Http.Post(c.Server + "/app/poll", body, c.Token, 25000);
+                }
+                catch (Exception e)
+                {
+                    fails++;
+                    Online = false; LastError = "sem conexão (" + e.Message + ")"; Notify();
+                    wake.WaitOne(Math.Min(30000, 2000 * fails));
+                    continue;
+                }
+                if (gen != Volatile.Read(ref generation)) break;
+                results = new List<object>();
+                if (res.ContainsKey("error"))
+                {
+                    fails++;
+                    Online = false; LastError = Json.Str(res, "error"); Notify();
+                    wake.WaitOne(Math.Min(30000, 3000 * fails));
+                    continue;
+                }
+                fails = 0;
+                if (!Online || LastError != "") { Online = true; LastError = ""; Notify(); }
+
+                foreach (var o in Json.Arr(res.ContainsKey("links_add") ? res["links_add"] : null))
+                {
+                    var l = Json.Obj(o);
+                    c.AddLink(Json.Str(l, "token"), Json.Str(l, "name"), Json.Str(l, "platform"));
+                    Notify();
+                }
+
+                var cmds = Json.Arr(res.ContainsKey("commands") ? res["commands"] : null);
+                if (cmds.Length > 0)
+                {
+                    if (!Acting) { Acting = true; Notify(); }
+                    foreach (var o in cmds)
+                    {
+                        if (!Running || gen != Volatile.Read(ref generation)) break;
+                        var cmd = Json.Obj(o);
+                        var id = Json.Str(cmd, "id");
+                        if (id.Length == 0) continue;
+                        var r = Device.Run(Json.Str(cmd, "tool"), Json.Obj(cmd.ContainsKey("args") ? cmd["args"] : null));
+                        results.Add(new Dictionary<string, object> { { "id", id }, { "result", r } });
+                    }
+                    lastCmd = Now; fastUntil = Now + 90000;
+                    continue; // entrega os resultados na hora
+                }
+                if (Acting && Now - lastCmd > 6000) { Acting = false; Notify(); }
+                wake.WaitOne(Now < fastUntil ? 700 : 10000);
+            }
+        }
+    }
+}

@@ -1,0 +1,73 @@
+name: Build KiwiRemote
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['relay/**', 'README.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build APK
+        working-directory: android
+        run: gradle --no-daemon assembleRelease
+      - name: Rename
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk out/KiwiRemote-1.0.${{ github.run_number }}.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: out/*.apk
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build EXE
+        working-directory: windows
+        run: dotnet build KiwiRemote.csproj -c Release -p:Version=1.0.${{ github.run_number }} -o ../out
+      - name: Keep only the exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item out/KiwiRemote.exe dist/KiwiRemote.exe
+          Get-ChildItem out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: dist/KiwiRemote.exe
+
+  release:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la files
+          gh release create "v1.0.${{ github.run_number }}" files/* \
+            --repo "${{ github.repository }}" \
+            --title "KiwiRemote 1.0.${{ github.run_number }}" \
+            --notes "APK para Android 11 ou mais novo e EXE para Windows 10/11. Veja o README para instalar e conectar a sua IA."

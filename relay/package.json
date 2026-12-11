@@ -1,0 +1,11 @@
+{
+  "name": "kiwiremote-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ponte MCP do KiwiRemote: recebe comandos de uma IA e repassa para o celular ou PC pareado.",
+  "dependencies": {
+    "@vercel/functions": "4.0.0"
+  },
+  "engines": { "node": ">=20" }
+}

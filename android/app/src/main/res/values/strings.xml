@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_desc">Deixa o KiwiRemote ver a tela, tocar, arrastar e digitar quando VOCÊ liga o controle remoto no app. Uma bolinha com estrela amarela fica na tela enquanto estiver ligado, e brilha quando a IA está agindo. Toque e segure a bolinha (ou use Parar tudo) para desligar na hora.</string>
+</resources>
