@@ -37,10 +37,13 @@ class KiwiAccessibility : AccessibilityService() {
 
     private val main = Handler(Looper.getMainLooper())
     private var bubble: StarBubble? = null
+    var overlay: Overlay? = null
+        private set
     @Volatile var foregroundPackage: String = ""
 
     override fun onServiceConnected() {
         instance = this
+        overlay = Overlay(this, getSystemService(WINDOW_SERVICE) as WindowManager)
         main.post { refreshBubble() }
     }
 
@@ -54,13 +57,13 @@ class KiwiAccessibility : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
-        main.post { removeBubble() }
+        main.post { removeBubble(); overlay?.remove() }
         super.onDestroy()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         instance = null
-        main.post { removeBubble() }
+        main.post { removeBubble(); overlay?.remove() }
         return super.onUnbind(intent)
     }
 
@@ -72,8 +75,11 @@ class KiwiAccessibility : AccessibilityService() {
             if (bubble == null) {
                 bubble = StarBubble(this, getSystemService(WINDOW_SERVICE) as WindowManager).also { it.show() }
             }
-            bubble?.setActing(RemoteService.acting)
-        } else removeBubble()
+            bubble?.setActing(RemoteService.acting, RemoteService.controller.color)
+        } else {
+            removeBubble()
+            overlay?.remove()
+        }
     }
 
     private fun removeBubble() {
@@ -107,6 +113,13 @@ class KiwiAccessibility : AccessibilityService() {
     // ---------- comandos ----------
 
     fun screenshot(): JSONObject {
+        val first = screenshotOnce()
+        if (first.optBoolean("ok") || first.optString("text").indexOf("seguidos") < 0) return first
+        Thread.sleep(450)
+        return screenshotOnce()
+    }
+
+    private fun screenshotOnce(): JSONObject {
         val latch = CountDownLatch(1)
         var bmp: Bitmap? = null
         var err: String? = null
@@ -224,6 +237,8 @@ class KiwiAccessibility : AccessibilityService() {
         if (text.isNotBlank()) {
             val node = findByText(text) ?: return fail("não achei nenhum elemento visível com o texto \"$text\". Use get_ui para ver os textos.")
             val r = Rect(); node.getBoundsInScreen(r)
+            overlay?.moveTo(r.exactCenterX(), r.exactCenterY())
+            overlay?.tapAt(r.exactCenterX(), r.exactCenterY())
             if (!long && !double) {
                 var c: AccessibilityNodeInfo? = node
                 while (c != null && !c.isClickable) c = c.parent
@@ -236,6 +251,8 @@ class KiwiAccessibility : AccessibilityService() {
         val x = toReal(a.getDouble("x")); val y = toReal(a.getDouble("y"))
         val (w, h) = screenSize()
         if (x < 0 || y < 0 || x > w || y > h) return fail("coordenada fora da tela (imagem ${imageSize().first}x${imageSize().second})")
+        overlay?.moveTo(x, y)
+        overlay?.tapAt(x, y)
         var good = tapReal(x, y, long)
         if (double && good) { Thread.sleep(90); good = tapReal(x, y, false) }
         return if (good) ok(if (long) "Toque longo feito." else if (double) "Toque duplo feito." else "Toque feito.") else fail("o toque não foi concluído")
@@ -259,11 +276,12 @@ class KiwiAccessibility : AccessibilityService() {
     }
 
     fun swipe(a: JSONObject): JSONObject {
-        val p = Path().apply {
-            moveTo(toReal(a.getDouble("x1")), toReal(a.getDouble("y1")))
-            lineTo(toReal(a.getDouble("x2")), toReal(a.getDouble("y2")))
-        }
+        val x1 = toReal(a.getDouble("x1")); val y1 = toReal(a.getDouble("y1"))
+        val x2 = toReal(a.getDouble("x2")); val y2 = toReal(a.getDouble("y2"))
+        val p = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
         val d = a.optLong("duration_ms", 350).coerceIn(50, 5000)
+        overlay?.moveTo(x1, y1)
+        overlay?.moveTo(x2, y2, d, wait = false)
         return if (gesture(p, d)) ok("Arrastei.") else fail("o gesto não foi concluído")
     }
 
@@ -282,6 +300,7 @@ class KiwiAccessibility : AccessibilityService() {
             "left" -> { p.moveTo(clampX(cx - dx, w), cy); p.lineTo(clampX(cx + dx, w), cy) }
             else -> return fail("direction deve ser up, down, left ou right")
         }
+        overlay?.moveTo(cx, cy, 150)
         return if (gesture(p, 320)) ok("Rolei.") else fail("o gesto não foi concluído")
     }
 
@@ -292,6 +311,7 @@ class KiwiAccessibility : AccessibilityService() {
         val text = a.optString("text", "")
         val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: return fail("nenhum campo de texto em foco. Toque no campo primeiro (tap) e tente de novo.")
+        run { val r = Rect(); node.getBoundsInScreen(r); if (!r.isEmpty) overlay?.moveTo(r.exactCenterX(), r.exactCenterY(), 150) }
         if (text.isNotEmpty()) {
             val current = if (node.isShowingHintText) "" else (node.text?.toString() ?: "")
             val value = if (a.optBoolean("replace")) text else current + text
@@ -355,6 +375,90 @@ class KiwiAccessibility : AccessibilityService() {
             startActivity(launch)
             ok("Abri ${hit.first}.")
         } catch (e: Exception) { fail("não consegui abrir ${hit.first}: ${e.message}") }
+    }
+
+    /** mouse_move no Android: só leva o cursor visível até o ponto, sem tocar. */
+    fun pointTo(a: JSONObject): JSONObject {
+        if (!a.has("x") || !a.has("y")) return fail("informe x e y")
+        overlay?.moveTo(toReal(a.getDouble("x")), toReal(a.getDouble("y")), 260)
+        return ok("Cursor movido (sem tocar).")
+    }
+
+    fun openUrl(a: JSONObject): JSONObject {
+        val url = a.optString("url").trim()
+        val scheme = url.substringBefore(':', "").lowercase()
+        if (url.isEmpty() || scheme.isEmpty()) return fail("informe url, por exemplo https://exemplo.com")
+        if (scheme in setOf("intent", "file", "content", "javascript", "data", "android-app")) return fail("endereços $scheme: não são permitidos")
+        val i = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try { startActivity(i); ok("Abri $url.") }
+        catch (e: android.content.ActivityNotFoundException) { fail("nenhum app deste celular abre $url") }
+        catch (e: Exception) { fail("não consegui abrir: ${e.message}") }
+    }
+
+    fun clipboardSet(a: JSONObject): JSONObject {
+        val text = a.optString("text")
+        val latch = CountDownLatch(1)
+        var err: String? = null
+        main.post {
+            try {
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("KiwiRemote", text))
+            } catch (e: Exception) { err = e.message }
+            latch.countDown()
+        }
+        latch.await(3, TimeUnit.SECONDS)
+        return if (err == null) ok("Texto copiado (${text.length} caracteres). Para colar: toque longo no campo > Colar.") else fail("não consegui copiar: $err")
+    }
+
+    fun clipboardGet(): JSONObject {
+        val latch = CountDownLatch(1)
+        var text: String? = null
+        main.post {
+            try {
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+            } catch (_: Exception) {}
+            latch.countDown()
+        }
+        latch.await(3, TimeUnit.SECONDS)
+        return if (text != null) ok(text!!) else ok("(vazio: o Android só deixa ler a área de transferência com o app aberto na frente)")
+    }
+
+    /** Espera um texto aparecer (ou sumir) em qualquer elemento da tela. */
+    fun waitFor(a: JSONObject): JSONObject {
+        val q = a.optString("text").trim()
+        if (q.isEmpty()) return fail("informe text")
+        val gone = a.optBoolean("gone")
+        val timeout = (a.optDouble("timeout", 10.0).coerceIn(1.0, 25.0) * 1000).toLong()
+        val start = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            val found = findByText(q) != null
+            val waited = (android.os.SystemClock.elapsedRealtime() - start) / 100 / 10.0
+            if (found != gone) return ok(if (gone) "\"$q\" sumiu da tela (${waited}s)." else "\"$q\" apareceu na tela (${waited}s).")
+            if (android.os.SystemClock.elapsedRealtime() - start > timeout) {
+                return fail(if (gone) "\"$q\" continua na tela depois de ${timeout / 1000}s" else "\"$q\" não apareceu em ${timeout / 1000}s")
+            }
+            Thread.sleep(300)
+        }
+    }
+
+    fun deviceInfo(): JSONObject {
+        val (w, h) = screenSize()
+        val (iw, ih) = imageSize()
+        val bm = getSystemService(android.os.BatteryManager::class.java)
+        val level = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        val charging = bm?.isCharging == true
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" }
+        val app = foregroundPackage.ifEmpty { rootInActiveWindow?.packageName?.toString() ?: "?" }
+        val label = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(app, 0)).toString() } catch (_: Exception) { app }
+        return ok(buildString {
+            append("Nome: ${Prefs.name(this@KiwiAccessibility)}\n")
+            append("Plataforma: Android ${Build.VERSION.RELEASE} (${Build.MANUFACTURER} ${Build.MODEL})\n")
+            append("Tela: ${w}x${h}; screenshot: ${iw}x${ih}\n")
+            append("App na frente: $label ($app)\n")
+            if (level >= 0) append("Bateria: $level%${if (charging) ", carregando" else ""}\n")
+            append("KiwiRemote: $version")
+        })
     }
 
     private fun ok(t: String) = JSONObject().put("ok", true).put("text", t)

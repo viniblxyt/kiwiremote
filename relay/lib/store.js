@@ -78,3 +78,11 @@ export async function getLinks(ch) {
   return v && Array.isArray(v.links) ? v : { links: [], name: '', platform: '' };
 }
 export const setLinks = (ch, v) => cache.set(`ln:${ch}`, v, { ttl: 86400 * 3 });
+
+// Nome e cor que a IA escolheu (por endereço MCP). Vale por 6 horas sem uso.
+export async function getIdentity(ch) {
+  const v = await cache.get(`id:${ch}`);
+  return v && typeof v === 'object' ? v : null;
+}
+export const setIdentity = (ch, v) => cache.set(`id:${ch}`, v, { ttl: 6 * 3600 });
+export const deleteIdentity = (ch) => cache.delete(`id:${ch}`);

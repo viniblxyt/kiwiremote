@@ -4,13 +4,16 @@
 import { randomUUID } from 'node:crypto';
 import {
   channelOf, validToken, validChannel, pushCommand, getQueue, getResult, getHeartbeat, getLinks,
+  getIdentity, setIdentity, deleteIdentity,
 } from '../lib/store.js';
-import { PUBLIC_TOOLS, TOOL_NAMES, LOCAL_TOOLS, INSTRUCTIONS } from '../lib/tools.js';
+import {
+  PUBLIC_TOOLS, TOOL_NAMES, LOCAL_TOOLS, INSTRUCTIONS, BATCH_ACTIONS, DEFAULT_COLOR, normColor,
+} from '../lib/tools.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const SERVER = { name: 'kiwiremote', title: 'KiwiRemote', version: '1.0.0' };
+const SERVER = { name: 'kiwiremote', title: 'KiwiRemote', version: '2.0.0' };
 const ONLINE_MS = 40_000;
-const WAIT_MS = 45_000;
+const WAIT_MS = 52_000;
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -115,7 +118,19 @@ function pick(list, wanted) {
 async function callTool(ch, name, args) {
   if (!TOOL_NAMES.has(name)) return textResult(`Ferramenta desconhecida: ${name}`, true);
   if (typeof args !== 'object' || args === null || Array.isArray(args)) return textResult('Argumentos inválidos.', true);
-  if (JSON.stringify(args).length > 20_000) return textResult('Comando grande demais.', true);
+  if (JSON.stringify(args).length > 25_000) return textResult('Comando grande demais.', true);
+
+  if (name === 'set_identity') {
+    const nm = String(args.name ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 24);
+    const color = args.color ? normColor(args.color) : null;
+    if (args.color && !color) return textResult('Cor inválida. Use #RRGGBB ou um nome: yellow, orange, red, pink, purple, blue, cyan, teal, green, lime, white, black, brown, coral, gold.', true);
+    if (!nm && !color) {
+      await deleteIdentity(ch);
+      return textResult('Pronto: o aviso volta ao padrão ("A IA está controlando seu dispositivo", em amarelo).');
+    }
+    await setIdentity(ch, { name: nm, color: color || DEFAULT_COLOR });
+    return textResult(`Pronto: o usuário vê "${nm || 'A IA'} está controlando seu dispositivo" em ${color || DEFAULT_COLOR}.`);
+  }
 
   if (name === 'wait') {
     const s = Math.min(10, Math.max(0.5, Number(args.seconds) || 1));
@@ -126,7 +141,9 @@ async function callTool(ch, name, args) {
   const list = await devices(ch);
   if (name === 'list_devices') {
     const lines = list.map((d) => `- ${d.name} (id ${d.id}, ${d.platform}${d.self ? ', este endereço' : ''}): ${d.online ? 'online' : 'offline'}${d.screen ? `, screenshot ${d.screen}` : ''}`);
-    return textResult(`Aparelhos:\n${lines.join('\n')}\nUse o nome ou o id no parâmetro "device" para escolher qual controlar.`);
+    const r = textResult(`Aparelhos:\n${lines.join('\n')}\nUse o nome ou o id no parâmetro "device" para escolher qual controlar.`);
+    r.structuredContent = { devices: list.map(({ ch, ...d }) => d) };
+    return r;
   }
 
   const target = pick(list, args.device);
@@ -138,8 +155,18 @@ async function callTool(ch, name, args) {
   }
   if (LOCAL_TOOLS.has(name)) return textResult('Pronto.');
 
-  const { device, ...rest } = args;
-  const cmd = { id: randomUUID().replace(/-/g, '').slice(0, 20), tool: name, args: rest, t: Date.now() };
+  const { device, _by, ...rest } = args;
+  if (name === 'batch') {
+    const acts = Array.isArray(rest.actions) ? rest.actions : null;
+    if (!acts || !acts.length) return textResult('Passe "actions": uma lista de passos, cada um com "tool".', true);
+    if (acts.length > 20) return textResult('No máximo 20 passos por batch.', true);
+    const bad = acts.findIndex((a) => !a || typeof a !== 'object' || !BATCH_ACTIONS.has(a.tool));
+    if (bad >= 0) return textResult(`Passo ${bad + 1}: "tool" precisa ser um destes: ${[...BATCH_ACTIONS].join(', ')}.`, true);
+  }
+  const cmd = {
+    id: randomUUID().replace(/-/g, '').slice(0, 20), tool: name, args: rest, t: Date.now(),
+    by: await whoIs(ch, _by),
+  };
   await pushCommand(target.ch, cmd);
 
   const start = Date.now();
@@ -159,6 +186,15 @@ async function callTool(ch, name, args) {
     }
   }
   return textResult(`O aparelho "${target.name}" não respondeu a tempo. Ele pode ter perdido a internet ou o usuário pode ter parado o KiwiRemote. Tire um screenshot para conferir antes de repetir.`, true);
+}
+
+// Quem aparece no aparelho como controlando: uma pessoa pela tela "Controlar" de outro aparelho, ou a IA.
+async function whoIs(ch, by) {
+  if (by && typeof by === 'object' && typeof by.name === 'string' && by.name.trim()) {
+    return { kind: 'person', name: by.name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 30), color: normColor(by.color) || '#3D8BFF' };
+  }
+  const id = await getIdentity(ch);
+  return { kind: 'ai', name: id?.name || '', color: id?.color || DEFAULT_COLOR };
 }
 
 function toMcp(r) {

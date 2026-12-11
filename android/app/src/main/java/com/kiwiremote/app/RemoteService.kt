@@ -26,6 +26,8 @@ class RemoteService : Service() {
         @Volatile var acting = false
         @Volatile var lastError: String? = null
         @Volatile var online = false
+        /** Quem mandou o último comando (aparece no aviso, na bolinha e no app). */
+        @Volatile var controller: Controller = Controller.DEFAULT
         /** A tela do app escuta mudanças de estado por aqui. */
         @Volatile var onChange: (() -> Unit)? = null
 
@@ -108,18 +110,18 @@ class RemoteService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, RemoteService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val text = when {
-            acting -> "A IA está usando este celular agora"
+            acting -> controller.banner
             KiwiAccessibility.instance == null -> "Falta ligar a acessibilidade do KiwiRemote"
             !online -> "Ligado, tentando conectar à internet…"
             else -> "Ligado: quem tem o seu endereço MCP pode controlar este celular"
         }
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(if (acting) "★ KiwiRemote agindo" else "★ KiwiRemote ligado")
+            .setContentTitle(if (acting) "★ KiwiRemote: controle em andamento" else "★ KiwiRemote ligado")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(open)
-            .setColor(Star.YELLOW)
+            .setColor(if (acting) controller.color else Star.YELLOW)
             .addAction(Notification.Action.Builder(null, "PARAR TUDO", stop).build())
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
@@ -138,6 +140,10 @@ class RemoteService : Service() {
         if (acting != on) { acting = on; refreshUi() }
     }
 
+    private fun setController(c: Controller) {
+        if (c != controller) { controller = c; refreshUi() }
+    }
+
     private fun loop() {
         var results = JSONArray()
         var failures = 0
@@ -147,7 +153,7 @@ class RemoteService : Service() {
             val acc = KiwiAccessibility.instance
             val (iw, ih) = acc?.imageSize() ?: (0 to 0)
             val links = JSONArray()
-            Prefs.linked(this).forEach { links.put(it.channel) }
+            Prefs.linked(this).filter { !it.direct }.forEach { links.put(it.channel) }
             val hb = JSONObject()
                 .put("name", Prefs.name(this)).put("platform", "android")
                 .put("w", iw).put("h", ih).put("links", links).put("acting", acting)
@@ -180,7 +186,11 @@ class RemoteService : Service() {
                 for (i in 0 until commands.length()) {
                     if (!running) break
                     val c = commands.getJSONObject(i)
-                    val r = Executor.run(c.optString("tool"), c.optJSONObject("args") ?: JSONObject())
+                    val who = Controller.from(c.optJSONObject("by"))
+                    setController(who)
+                    val ov = KiwiAccessibility.instance?.overlay
+                    ov?.begin(who)
+                    val r = try { Executor.run(c.optString("tool"), c.optJSONObject("args") ?: JSONObject()) } finally { ov?.end() }
                     results.put(JSONObject().put("id", c.getString("id")).put("result", r))
                 }
                 lastCommandAt = SystemClock.elapsedRealtime()
@@ -201,25 +211,69 @@ class RemoteService : Service() {
 
 /** Executa uma ferramenta pedida pela IA (ou por outro aparelho) e devolve {ok, text, image?}. */
 object Executor {
+    private fun res(ok: Boolean, t: String) = JSONObject().put("ok", ok).put("text", t)
+
     fun run(tool: String, a: JSONObject): JSONObject {
         val acc = KiwiAccessibility.instance
-            ?: return JSONObject().put("ok", false).put("text", "A acessibilidade do KiwiRemote está desligada neste celular. Peça para o usuário ligar em Configurações > Acessibilidade > KiwiRemote.")
+            ?: return res(false, "A acessibilidade do KiwiRemote está desligada neste celular. Peça para o usuário ligar em Configurações > Acessibilidade > KiwiRemote.")
         return try {
-            when (tool) {
-                "screenshot" -> acc.screenshot()
-                "get_ui" -> acc.getUi()
-                "tap" -> acc.tap(a)
-                "swipe" -> acc.swipe(a)
-                "scroll" -> acc.scroll(a)
-                "type_text" -> acc.typeText(a)
-                "press_key" -> acc.pressKey(a)
-                "open_app" -> acc.openApp(a)
-                "list_apps" -> acc.listApps()
-                "mouse_move" -> JSONObject().put("ok", false).put("text", "mouse_move só existe no Windows.")
-                else -> JSONObject().put("ok", false).put("text", "Ferramenta desconhecida no Android: $tool")
-            }
+            if (tool == "batch") return batch(acc, a)
+            val r = step(acc, tool, a)
+            if (a.optBoolean("screenshot") && tool != "screenshot") withShot(acc, r) else r
         } catch (e: Exception) {
-            JSONObject().put("ok", false).put("text", "Erro no celular: ${e.message}")
+            res(false, "Erro no celular: ${e.message}")
         }
+    }
+
+    private fun step(acc: KiwiAccessibility, tool: String, a: JSONObject): JSONObject = when (tool) {
+        "screenshot" -> acc.screenshot()
+        "get_ui" -> acc.getUi()
+        "device_info" -> acc.deviceInfo()
+        "tap" -> acc.tap(a)
+        "swipe" -> acc.swipe(a)
+        "scroll" -> acc.scroll(a)
+        "type_text" -> acc.typeText(a)
+        "press_key" -> acc.pressKey(a)
+        "open_app" -> acc.openApp(a)
+        "open_url" -> acc.openUrl(a)
+        "list_apps" -> acc.listApps()
+        "wait_for" -> acc.waitFor(a)
+        "clipboard_set" -> acc.clipboardSet(a)
+        "clipboard_get" -> acc.clipboardGet()
+        "mouse_move" -> acc.pointTo(a)
+        "wait" -> {
+            val s = a.optDouble("seconds", 1.0).coerceIn(0.2, 10.0)
+            Thread.sleep((s * 1000).toLong())
+            res(true, "Esperei ${s}s.")
+        }
+        else -> res(false, "Ferramenta desconhecida no Android: $tool")
+    }
+
+    /** Junta um screenshot novo ao resultado de uma ação, depois de a tela assentar. */
+    private fun withShot(acc: KiwiAccessibility, r: JSONObject): JSONObject {
+        Thread.sleep(450)
+        val shot = acc.screenshot()
+        val out = JSONObject().put("ok", r.optBoolean("ok")).put("text", r.optString("text") + "\n" + shot.optString("text"))
+        if (shot.has("image")) out.put("image", shot.getString("image"))
+        return out
+    }
+
+    private fun batch(acc: KiwiAccessibility, a: JSONObject): JSONObject {
+        val acts = a.optJSONArray("actions") ?: return res(false, "passe actions: uma lista de passos")
+        val start = SystemClock.elapsedRealtime()
+        val lines = StringBuilder()
+        var allOk = true
+        for (i in 0 until minOf(acts.length(), 20)) {
+            val st = acts.optJSONObject(i) ?: JSONObject()
+            val tool = st.optString("tool")
+            if (tool == "batch" || tool == "screenshot") { lines.append("${i + 1}. $tool: não vale dentro de batch\n"); allOk = false; break }
+            if (SystemClock.elapsedRealtime() - start > 44_000) { lines.append("${i + 1}. parei: o batch passou de 44 s\n"); allOk = false; break }
+            val r = step(acc, tool, st)
+            lines.append("${i + 1}. $tool: ${r.optString("text").lineSequence().firstOrNull() ?: ""}\n")
+            if (!r.optBoolean("ok")) { allOk = false; lines.append("Parei no passo ${i + 1}.\n"); break }
+            Thread.sleep(120)
+        }
+        val r = res(allOk, lines.toString().trim())
+        return if (a.optBoolean("screenshot")) withShot(acc, r) else r
     }
 }

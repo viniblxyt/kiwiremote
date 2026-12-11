@@ -20,7 +20,10 @@ import java.util.concurrent.Executors
 import kotlin.math.hypot
 import kotlin.math.min
 
-/** Controlar com o dedo um aparelho vinculado (por exemplo o PC) pela mesma ponte. */
+/**
+ * Controlar com o dedo outro aparelho (o PC, ou outro celular) pela mesma ponte.
+ * Cada comando leva o nome deste aparelho, para o outro mostrar "Fulano está controlando seu dispositivo".
+ */
 class ViewerActivity : Activity() {
 
     private val exec = Executors.newSingleThreadExecutor()
@@ -28,33 +31,44 @@ class ViewerActivity : Activity() {
     private lateinit var info: TextView
     private var bmp: Bitmap? = null
     private var token = ""
+    private var server = ""
     private var platform = ""
     @Volatile private var live = true
     @Volatile private var visible = false
     @Volatile private var busy = false
-    private var lastShot = 0L
+    @Volatile private var lastShot = 0L
+    private var rightClick = false
+
+    private val chipBg = 0xFF262633.toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         token = intent.getStringExtra("token") ?: return finish()
+        server = intent.getStringExtra("server")?.ifEmpty { null } ?: Prefs.server(this)
         platform = intent.getStringExtra("platform") ?: ""
         val name = intent.getStringExtra("name") ?: "aparelho"
-        window.statusBarColor = Star.DARK
+        window.statusBarColor = Ui.BG
+        window.navigationBarColor = Ui.BG
+        val win = platform == "windows"
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Star.DARK)
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.BG) }
+
+        // barra de cima
+        val top = Ui.row(this).apply { setPadding(dp(8), dp(8), dp(10), dp(6)) }
+        top.addView(chip("←") { finish() })
+        val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+        t.addView(Ui.text(this, (if (win) "💻 " else "📱 ") + name, 17f, Ui.TEXT, true))
+        t.addView(Ui.text(this, "Lá aparece: ${Prefs.name(this)} está controlando", 11f, Ui.MUTED))
+        top.addView(t, Ui.weight(this))
+        val liveBtn = chip("● Ao vivo") {}
+        liveBtn.setOnClickListener {
+            live = !live
+            liveBtn.text = if (live) "● Ao vivo" else "○ Pausado"
+            if (live) refresh()
         }
-        val top = Ui.row(this).apply { setPadding(dp(12), dp(8), dp(12), dp(8)) }
-        top.addView(Ui.text(this, "★ $name", 17f, Star.YELLOW, true), Ui.weight(this))
-        val liveBtn = Ui.button(this, "Ao vivo: sim", 0xFF33333D.toInt(), 0xFFFFFFFF.toInt()) {}
-        liveBtn.setOnClickListener { live = !live; liveBtn.text = if (live) "Ao vivo: sim" else "Ao vivo: não"; if (live) refresh() }
-        top.addView(liveBtn)
-        top.addView(Ui.button(this, "↻", Star.YELLOW) { refresh() }, LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+        top.addView(liveBtn, Ui.wrap(this, 6))
+        top.addView(chip("↻") { lastShot = 0; refresh() }, Ui.wrap(this, 6))
         root.addView(top)
-
-        info = Ui.text(this, "Carregando a tela…", 13f, 0xFFBBBBBB.toInt()).apply { setPadding(dp(12), 0, dp(12), dp(4)) }
-        root.addView(info)
 
         image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -63,34 +77,51 @@ class ViewerActivity : Activity() {
         root.addView(image, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         setupTouch()
 
-        // Teclas rápidas
-        val keys = if (platform == "windows")
-            listOf("Enter" to "enter", "Esc" to "esc", "Tab" to "tab", "⌫" to "backspace", "Win" to "win", "Alt+Tab" to "alt+tab", "Ctrl+C" to "ctrl+c", "Ctrl+V" to "ctrl+v", "Ctrl+Z" to "ctrl+z", "↑" to "up", "↓" to "down")
-        else listOf("Voltar" to "back", "Início" to "home", "Recentes" to "recents", "Notificações" to "notifications", "Enter" to "enter")
-        val bar = LinearLayout(this).apply { setPadding(dp(8), dp(6), dp(8), dp(6)) }
-        keys.forEach { (label, key) ->
-            bar.addView(Ui.button(this, label, 0xFF33333D.toInt(), 0xFFFFFFFF.toInt()) { send("press_key", JSONObject().put("key", key)) },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6) })
+        info = Ui.text(this, "Carregando a tela…", 12f, Ui.MUTED).apply { setPadding(dp(12), dp(6), dp(12), dp(2)) }
+        root.addView(info)
+
+        // atalhos
+        val bar = LinearLayout(this).apply { setPadding(dp(8), dp(4), dp(8), dp(4)) }
+        fun key(label: String, k: String) = bar.addView(chip(label) { send("press_key", JSONObject().put("key", k)) }, Ui.wrap(this, 6))
+        if (win) {
+            val rc = chip("Clique: esquerdo") {}
+            rc.setOnClickListener { rightClick = !rightClick; rc.text = if (rightClick) "Clique: DIREITO" else "Clique: esquerdo" }
+            bar.addView(rc, Ui.wrap(this))
+        }
+        bar.addView(chip("▲ Rolar") { send("scroll", JSONObject().put("direction", "up").put("amount", 3)) }, Ui.wrap(this, if (win) 6 else 0))
+        bar.addView(chip("▼ Rolar") { send("scroll", JSONObject().put("direction", "down").put("amount", 3)) }, Ui.wrap(this, 6))
+        if (win) {
+            listOf("Enter" to "enter", "Esc" to "esc", "Tab" to "tab", "⌫" to "backspace", "Win" to "win", "Alt+Tab" to "alt+tab",
+                "Ctrl+C" to "ctrl+c", "Ctrl+V" to "ctrl+v", "Ctrl+Z" to "ctrl+z", "Win+D" to "win+d", "↑" to "up", "↓" to "down", "←" to "left", "→" to "right")
+                .forEach { (l, k) -> key(l, k) }
+        } else {
+            listOf("Voltar" to "back", "Início" to "home", "Recentes" to "recents", "Notificações" to "notifications", "Enter" to "enter")
+                .forEach { (l, k) -> key(l, k) }
         }
         root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bar) })
 
-        // Digitar
-        val typeRow = Ui.row(this).apply { setPadding(dp(8), 0, dp(8), dp(10)) }
+        // digitar
+        val typeRow = Ui.row(this).apply { setPadding(dp(8), dp(4), dp(8), dp(10)) }
         val input = EditText(this).apply {
-            hint = "Digitar no ${name}…"; setSingleLine(); setTextColor(0xFFFFFFFF.toInt()); setHintTextColor(0xFF888888.toInt())
-            background = Ui.rounded(0xFF2A2A31.toInt(), dp(12).toFloat()); setPadding(dp(12), dp(10), dp(12), dp(10))
+            hint = "Digitar no $name…"; setSingleLine(); setTextColor(Ui.TEXT); setHintTextColor(0xFF777788.toInt())
+            background = Ui.rounded(0xFF1A1A24.toInt(), dp(14).toFloat(), dp(1), Ui.LINE); setPadding(dp(12), dp(10), dp(12), dp(10))
             imeOptions = EditorInfo.IME_ACTION_SEND
         }
-        val sendText = {
-            val t = input.text.toString()
-            if (t.isNotEmpty()) { send("type_text", JSONObject().put("text", t)); input.setText("") }
+        fun sendText(enter: Boolean) {
+            val s = input.text.toString()
+            if (s.isNotEmpty() || enter) { send("type_text", JSONObject().put("text", s).put("enter", enter)); input.setText("") }
         }
-        input.setOnEditorActionListener { _, _, _ -> sendText(); true }
+        input.setOnEditorActionListener { _, _, _ -> sendText(false); true }
         typeRow.addView(input, Ui.weight(this))
-        typeRow.addView(Ui.button(this, "Enviar") { sendText() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+        typeRow.addView(Ui.button(this, "Enviar") { sendText(false) }, Ui.wrap(this, 8))
+        typeRow.addView(Ui.secondary(this, "↵") { sendText(true) }, Ui.wrap(this, 6))
         root.addView(typeRow)
 
         setContentView(root)
+    }
+
+    private fun chip(label: String, onClick: () -> Unit) = Ui.button(this, label, chipBg, Ui.TEXT, onClick).apply {
+        textSize = 13f; minHeight = dp(38); minimumHeight = dp(38); setPadding(dp(12), dp(6), dp(12), dp(6))
     }
 
     override fun onResume() {
@@ -110,12 +141,26 @@ class ViewerActivity : Activity() {
         super.onDestroy()
     }
 
+    /** Quem aparece no outro aparelho como controlando. */
+    private fun by() = JSONObject().put("name", Prefs.name(this))
+
     private fun liveLoop() {
         image.postDelayed({
             if (!visible) return@postDelayed
-            if (live && !busy && SystemClock.elapsedRealtime() - lastShot > 1500) refresh()
+            if (live && !busy && SystemClock.elapsedRealtime() - lastShot > 1200) refresh()
             liveLoop()
-        }, 700)
+        }, 600)
+    }
+
+    private fun show(r: JSONObject, fallback: String) {
+        val data = Relay.imageOf(r)
+        val txt = Relay.textOf(r)
+        val b = data?.let { val bytes = Base64.decode(it, Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+        runOnUiThread {
+            if (b != null) { bmp = b; image.setImageBitmap(b) }
+            val first = txt.lineSequence().firstOrNull()?.takeIf { !it.startsWith("Screenshot ") }
+            info.text = if (r.optBoolean("isError")) "⚠ $txt" else first ?: fallback
+        }
     }
 
     private fun refresh() {
@@ -123,17 +168,8 @@ class ViewerActivity : Activity() {
         busy = true
         exec.execute {
             try {
-                val r = Relay.callTool(Prefs.server(this), token, "screenshot", JSONObject())
-                val data = Relay.imageOf(r)
-                val txt = Relay.textOf(r)
-                if (data != null) {
-                    val bytes = Base64.decode(data, Base64.DEFAULT)
-                    val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    runOnUiThread {
-                        bmp = b; image.setImageBitmap(b)
-                        info.text = "Toque para clicar, arraste para mover, segure para toque longo."
-                    }
-                } else runOnUiThread { info.text = txt.ifEmpty { "Sem imagem." } }
+                val r = Relay.callTool(server, token, "screenshot", JSONObject().put("_by", by()))
+                show(r, if (platform == "windows") "Toque = clique, arraste = arrastar, segure = clique direito." else "Toque para tocar, arraste para deslizar, segure para toque longo.")
             } catch (e: Exception) {
                 runOnUiThread { info.text = "Não deu para ver a tela: ${e.message}" }
             } finally {
@@ -143,18 +179,20 @@ class ViewerActivity : Activity() {
         }
     }
 
+    /** Manda a ação já pedindo a tela nova de volta, numa ida só. */
     private fun send(tool: String, args: JSONObject) {
         info.text = "Enviando…"
+        busy = true
         exec.execute {
             try {
-                val r = Relay.callTool(Prefs.server(this), token, tool, args)
-                val t = Relay.textOf(r)
-                runOnUiThread { info.text = t.ifEmpty { "Pronto." } }
+                val r = Relay.callTool(server, token, tool, args.put("_by", by()).put("screenshot", true))
+                show(r, "Pronto.")
             } catch (e: Exception) {
                 runOnUiThread { info.text = "Falhou: ${e.message}" }
+            } finally {
+                lastShot = SystemClock.elapsedRealtime()
+                busy = false
             }
-            Thread.sleep(400)
-            runOnUiThread { lastShot = 0; refresh() }
         }
     }
 
@@ -180,7 +218,9 @@ class ViewerActivity : Activity() {
                     if (a != null) {
                         if (hypot(e.x - dx, e.y - dy) < dp(14)) {
                             val args = JSONObject().put("x", a.first).put("y", a.second)
-                            if (held > 600) args.put("long_press", true)
+                            if (platform == "windows") {
+                                if (rightClick || held > 600) args.put("button", "right")
+                            } else if (held > 600) args.put("long_press", true)
                             send("tap", args)
                         } else {
                             val b = toImage(e.x, e.y) ?: a
