@@ -185,7 +185,7 @@ class Overlay(private val ctx: Context, private val wm: WindowManager) {
     }
 
     /** Começo de um comando: mostra o aviso com quem está controlando. */
-    fun begin(c: Controller) = ui {
+    fun begin(c: Controller): Unit = ui {
         busy++
         who = c
         main.removeCallbacks(hideLater)
@@ -194,7 +194,7 @@ class Overlay(private val ctx: Context, private val wm: WindowManager) {
     }
 
     /** Fim de um comando: tudo some 6 s depois do último. */
-    fun end() = ui {
+    fun end(): Unit = ui {
         busy = max(0, busy - 1)
         if (busy == 0) {
             main.removeCallbacks(hideLater)
@@ -202,7 +202,7 @@ class Overlay(private val ctx: Context, private val wm: WindowManager) {
         }
     }
 
-    private val hideLater = Runnable { if (busy == 0) fade(0f, 0f) { if (busy == 0) remove() } }
+    private val hideLater: Runnable = Runnable { if (busy == 0) fade(0f, 0f) { if (busy == 0) remove() } }
 
     private fun fade(banner: Float, cursor: Float, done: (() -> Unit)? = null) {
         fadeAnim?.cancel()
@@ -254,7 +254,7 @@ class Overlay(private val ctx: Context, private val wm: WindowManager) {
     }
 
     /** Círculo que se expande no ponto do toque. */
-    fun tapAt(x: Float, y: Float) = ui {
+    fun tapAt(x: Float, y: Float): Unit = ui {
         ensureAdded()
         rippleX = x; rippleY = y
         ValueAnimator.ofFloat(0f, 1f).apply {
@@ -268,7 +268,7 @@ class Overlay(private val ctx: Context, private val wm: WindowManager) {
     }
 
     /** Remove tudo na hora (por exemplo no PARAR TUDO). */
-    fun remove() = ui {
+    fun remove(): Unit = ui {
         main.removeCallbacks(hideLater)
         moveAnim?.cancel(); fadeAnim?.cancel(); pulseAnim?.cancel()
         bannerAlpha = 0f; cursorAlpha = 0f; ripple = -1f; busy = 0; cx = -1f; cy = -1f
