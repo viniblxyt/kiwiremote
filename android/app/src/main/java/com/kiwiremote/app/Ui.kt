@@ -45,6 +45,7 @@ object Ui {
         background = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), rounded(bg, c.dp(14).toFloat()), null)
         setPadding(c.dp(14), c.dp(10), c.dp(14), c.dp(10))
         minHeight = c.dp(46); minimumHeight = c.dp(46)
+        minWidth = c.dp(46); minimumWidth = c.dp(46)
         stateListAnimator = null
         setOnClickListener { onClick() }
     }

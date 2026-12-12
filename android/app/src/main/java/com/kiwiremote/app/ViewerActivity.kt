@@ -62,13 +62,23 @@ class ViewerActivity : Activity() {
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.BG) }
 
-        // barra de cima
-        val top = Ui.row(this).apply { setPadding(dp(8), dp(8), dp(10), dp(6)) }
-        top.addView(chip("←") { finish() })
-        val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
-        t.addView(Ui.text(this, (if (win) "💻 " else "📱 ") + name, 17f, Ui.TEXT, true))
-        t.addView(Ui.text(this, "Lá aparece: ${Prefs.name(this)} está controlando", 11f, Ui.MUTED))
+        // barra de cima: voltar, nome (uma linha só), atualizar e ajustes.
+        // O nome nunca quebra em várias linhas: em telas com fonte ou exibição maior (ex.: Redmi/HyperOS)
+        // ele ficava sem largura e empurrava a tela para baixo, deixando só os botões no meio.
+        val top = Ui.row(this).apply { setPadding(dp(8), dp(8), dp(8), dp(4)) }
+        top.addView(chip("←") { finish() }, Ui.wrap(this))
+        val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(4), 0) }
+        t.addView(oneLine(Ui.text(this, (if (win) "💻 " else "📱 ") + name, 17f, Ui.TEXT, true)), full())
+        t.addView(oneLine(Ui.text(this, "Lá aparece: ${Prefs.name(this)} está controlando", 11f, Ui.MUTED)), full())
         top.addView(t, Ui.weight(this))
+        top.addView(chip("↻") { lastShot = 0; nextDirectTry = 0; refresh() }, Ui.wrap(this, 6))
+        top.addView(chip("⚙") { startActivity(android.content.Intent(this, LiveSettingsActivity::class.java)) }, Ui.wrap(this, 6))
+        root.addView(top, full())
+
+        // segunda linha: modo da tela (direta/nuvem, fps) e o botão Ao vivo/Pausado
+        val modeRow = Ui.row(this).apply { setPadding(dp(14), 0, dp(8), dp(6)) }
+        mode = oneLine(Ui.text(this, "", 11f, Ui.MUTED))
+        modeRow.addView(mode, Ui.weight(this))
         val liveBtn = chip("● Ao vivo") {}
         liveBtn.setOnClickListener {
             live = !live
@@ -76,12 +86,8 @@ class ViewerActivity : Activity() {
             if (!live) { val c = client; client = null; if (c != null) Thread { c.close() }.start(); mode.text = "Pausado" }
             else nextDirectTry = 0
         }
-        top.addView(liveBtn, Ui.wrap(this, 6))
-        top.addView(chip("↻") { lastShot = 0; nextDirectTry = 0; refresh() }, Ui.wrap(this, 6))
-        top.addView(chip("⚙") { startActivity(android.content.Intent(this, LiveSettingsActivity::class.java)) }, Ui.wrap(this, 6))
-        root.addView(top)
-        mode = Ui.text(this, "", 11f, Ui.MUTED).apply { setPadding(dp(14), 0, dp(12), dp(4)) }
-        root.addView(mode)
+        modeRow.addView(liveBtn, Ui.wrap(this, 6))
+        root.addView(modeRow, full())
 
         image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -91,7 +97,7 @@ class ViewerActivity : Activity() {
         setupTouch()
 
         info = Ui.text(this, "Carregando a tela…", 12f, Ui.MUTED).apply { setPadding(dp(12), dp(6), dp(12), dp(2)) }
-        root.addView(info)
+        root.addView(info, full())
 
         // atalhos
         val bar = LinearLayout(this).apply { setPadding(dp(8), dp(4), dp(8), dp(4)) }
@@ -111,7 +117,7 @@ class ViewerActivity : Activity() {
             listOf("Voltar" to "back", "Início" to "home", "Recentes" to "recents", "Notificações" to "notifications", "Enter" to "enter")
                 .forEach { (l, k) -> key(l, k) }
         }
-        root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bar) })
+        root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bar) }, full())
 
         // digitar
         val typeRow = Ui.row(this).apply { setPadding(dp(8), dp(4), dp(8), dp(10)) }
@@ -128,14 +134,21 @@ class ViewerActivity : Activity() {
         typeRow.addView(input, Ui.weight(this))
         typeRow.addView(Ui.button(this, "Enviar") { sendText(false) }, Ui.wrap(this, 8))
         typeRow.addView(Ui.secondary(this, "↵") { sendText(true) }, Ui.wrap(this, 6))
-        root.addView(typeRow)
+        root.addView(typeRow, full())
 
         setContentView(root)
     }
 
     private fun chip(label: String, onClick: () -> Unit) = Ui.button(this, label, chipBg, Ui.TEXT, onClick).apply {
-        textSize = 13f; minHeight = dp(38); minimumHeight = dp(38); setPadding(dp(12), dp(6), dp(12), dp(6))
+        textSize = 13f; minHeight = dp(38); minimumHeight = dp(38); minWidth = dp(40); minimumWidth = dp(40)
+        setPadding(dp(12), dp(6), dp(12), dp(6)); setSingleLine(); maxLines = 1
     }
+
+    private fun <T : TextView> oneLine(v: T): T = v.apply {
+        setSingleLine(); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+
+    private fun full() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
 
     override fun onResume() {
         super.onResume()
