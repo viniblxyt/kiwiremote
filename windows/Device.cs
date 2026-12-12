@@ -57,16 +57,16 @@ namespace KiwiRemote
             Dictionary<string, object> r;
             if (tool == "batch") r = Batch(a);
             else r = Step(tool, a);
-            if (Json.Bool(a, "screenshot") && tool != "screenshot") r = WithShot(r);
+            if (Json.Bool(a, "screenshot") && tool != "screenshot") r = WithShot(r, a);
             return r;
         }
 
-        static Dictionary<string, object> WithShot(Dictionary<string, object> r)
+        static Dictionary<string, object> WithShot(Dictionary<string, object> r, Dictionary<string, object> a)
         {
             try
             {
                 Thread.Sleep(450);
-                var shot = Screenshot();
+                var shot = Screenshot(a);
                 r["text"] = Json.Str(r, "text") + "\n" + Json.Str(shot, "text");
                 r["image"] = shot["image"];
             }
@@ -102,7 +102,8 @@ namespace KiwiRemote
             {
                 switch (tool)
                 {
-                    case "screenshot": return Screenshot();
+                    case "screenshot": return Screenshot(a);
+                    case "live_connect": return LiveHost.Connect(a, Remote.Who);
                     case "get_ui": return Windows();
                     case "device_info": return Info();
                     case "tap": return Tap(a);
@@ -148,9 +149,39 @@ namespace KiwiRemote
         }
 
         // ---- screenshot ----
-        public static Dictionary<string, object> Screenshot()
+        public static Dictionary<string, object> Screenshot() => Screenshot(new Dictionary<string, object>());
+
+        /// <summary>max_side (320-1280) e quality (20-90) deixam a imagem menor para a tela ao vivo pela nuvem.</summary>
+        public static Dictionary<string, object> Screenshot(Dictionary<string, object> a)
+        {
+            var img = ImageSize;
+            double ms = Json.Num(a, "max_side"), q = Json.Num(a, "quality");
+            int side = double.IsNaN(ms) ? 0 : (int)Math.Max(320, Math.Min(1280, ms));
+            int quality = double.IsNaN(q) ? 60 : (int)Math.Max(20, Math.Min(90, q));
+            int ow, oh;
+            var bytes = CaptureJpeg(side, quality, false, out ow, out oh);
+            var d = ow != img.Width
+                ? Ok($"Tela do PC reduzida ({ow}x{oh}); para tocar use a escala {img.Width}x{img.Height} (multiplique por {(double)img.Width / ow:0.###}).")
+                : Ok($"Tela do PC ({img.Width}x{img.Height}). Use estas coordenadas.");
+            d["image"] = "data:image/jpeg;base64," + Convert.ToBase64String(bytes);
+            return d;
+        }
+
+        static readonly ImageCodecInfo JpegCodec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
+
+        /// <summary>
+        /// Captura a tela em JPEG. side = lado maior (0 = tamanho padrão de 1280). Devolve na saída o tamanho padrão
+        /// das coordenadas (stdW/stdH) quando forStream; senão o tamanho da imagem gerada.
+        /// </summary>
+        public static byte[] CaptureJpeg(int side, int quality, bool forStream, out int outW, out int outH)
         {
             var r = ScreenRect; var img = ImageSize;
+            int w = img.Width, h = img.Height;
+            if (side > 0 && Math.Max(w, h) > side)
+            {
+                double k = (double)side / Math.Max(w, h);
+                w = Math.Max(1, (int)Math.Round(w * k)); h = Math.Max(1, (int)Math.Round(h * k));
+            }
             using (var full = new Bitmap(r.Width, r.Height, PixelFormat.Format24bppRgb))
             {
                 using (var g = Graphics.FromImage(full))
@@ -158,23 +189,21 @@ namespace KiwiRemote
                     g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size, CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
                     DrawCursor(g, r);
                 }
-                using (var small = new Bitmap(img.Width, img.Height, PixelFormat.Format24bppRgb))
+                using (var small = new Bitmap(w, h, PixelFormat.Format24bppRgb))
                 {
                     using (var g = Graphics.FromImage(small))
                     {
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        g.DrawImage(full, new Rectangle(0, 0, img.Width, img.Height));
+                        g.InterpolationMode = forStream ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = forStream ? PixelOffsetMode.HighSpeed : PixelOffsetMode.HighQuality;
+                        g.DrawImage(full, new Rectangle(0, 0, w, h));
                     }
-                    var jpeg = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
                     var ps = new EncoderParameters(1);
-                    ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 60L);
-                    using (var ms = new MemoryStream())
+                    ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+                    using (var mem = new MemoryStream())
                     {
-                        small.Save(ms, jpeg, ps);
-                        var d = Ok($"Tela do PC ({img.Width}x{img.Height}). Use estas coordenadas.");
-                        d["image"] = "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
-                        return d;
+                        small.Save(mem, JpegCodec, ps);
+                        if (forStream) { outW = img.Width; outH = img.Height; } else { outW = w; outH = h; }
+                        return mem.ToArray();
                     }
                 }
             }

@@ -115,6 +115,21 @@ namespace KiwiRemote
         public bool TipShown { get; set; }
         public List<Link> Links { get; set; } = new List<Link>();
 
+        // Tela ao vivo. 1 e 2 ligadas por padrão; 3 (vídeo pela internet) desligada até a pessoa ligar.
+        public const int DefaultLivePort = 47800;
+        public const string DefaultStun = "stun.l.google.com:19302, stun.cloudflare.com:3478";
+        public static readonly string[] QualityNames = { "Baixa", "Média", "Alta" };
+        public static readonly int[] FpsChoices = { 3, 5, 10, 15, 20, 30 };
+        public bool LiveCloudFast { get; set; } = true;
+        public bool LiveWifi { get; set; } = true;
+        public bool LiveInternet { get; set; } = false;
+        public int LiveQuality { get; set; } = 1;
+        public int LiveFps { get; set; } = 10;
+        public int LivePort { get; set; } = DefaultLivePort;
+        public string LiveStun { get; set; } = DefaultStun;
+        [ScriptIgnore] public int LiveSide => new[] { 540, 720, 1080 }[Math.Max(0, Math.Min(2, LiveQuality))];
+        [ScriptIgnore] public int LiveJpeg => new[] { 40, 55, 70 }[Math.Max(0, Math.Min(2, LiveQuality))];
+
         [ScriptIgnore] public string Token { get; private set; }
 
         static readonly object Gate = new object();
@@ -138,6 +153,10 @@ namespace KiwiRemote
             if (string.IsNullOrWhiteSpace(c.Server) || !c.Server.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) c.Server = DefaultServer;
             c.Server = c.Server.Trim().TrimEnd('/');
             if (string.IsNullOrWhiteSpace(c.Name)) c.Name = Environment.MachineName;
+            if (c.LiveQuality < 0 || c.LiveQuality > 2) c.LiveQuality = 1;
+            if (!FpsChoices.Contains(c.LiveFps)) c.LiveFps = 10;
+            if (c.LivePort < 1024 || c.LivePort > 65535) c.LivePort = DefaultLivePort;
+            if (string.IsNullOrWhiteSpace(c.LiveStun)) c.LiveStun = DefaultStun;
             try { if (!string.IsNullOrEmpty(c.TokenProtected)) c.Token = Unprotect(c.TokenProtected); } catch { c.Token = null; }
             Current = c;
             if (!ValidToken(c.Token)) { c.SetToken(NewToken()); }

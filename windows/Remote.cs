@@ -42,6 +42,7 @@ namespace KiwiRemote
             Interlocked.Increment(ref generation);
             Running = false; Acting = false; Online = false;
             Overlay.StopAll();
+            LiveHost.Stop();
             wake.Set();
             var server = c.Server; var token = c.Token;
             ThreadPool.QueueUserWorkItem(_ => { try { Http.Post(server + "/app/off", new Dictionary<string, object>(), token, 10000); } catch { } });
@@ -78,11 +79,52 @@ namespace KiwiRemote
             while (resultOrder.Count > 6) recentResults.Remove(resultOrder.Dequeue());
         }
 
+        static readonly object execLock = new object();
+        static long lastDirect;
+
+        /// <summary>
+        /// Executa um comando uma única vez, venha da nuvem ou da ligação direta. Devolve null se o mesmo comando
+        /// já está rodando (a outra cópia responde).
+        /// </summary>
+        static Dictionary<string, object> Exec(string id, string tool, Dictionary<string, object> args, Controller who)
+        {
+            lock (execLock)
+            {
+                Dictionary<string, object> cached;
+                if (recentResults.TryGetValue(id, out cached)) return cached;
+                if (recentIds.Contains(id)) return null;
+                Remember(id, null);
+                if (!Acting) { Acting = true; Notify(); }
+                if (!who.Equals(Who)) { Who = who; Notify(); }
+                Overlay.Begin(who);
+                Dictionary<string, object> r;
+                try { r = Device.Run(tool, args); }
+                catch (Exception e) { r = new Dictionary<string, object> { { "ok", false }, { "text", "Erro: " + e.Message } }; }
+                finally { Overlay.End(); }
+                Remember(id, r);
+                return r;
+            }
+        }
+
+        /// <summary>Comando que chegou pela ligação direta (tela ao vivo).</summary>
+        public static Dictionary<string, object> RunDirect(string id, string tool, Dictionary<string, object> args, Controller who)
+        {
+            if (!Running) return new Dictionary<string, object> { { "ok", false }, { "text", "Controle desligado." } };
+            lastDirect = Now;
+            return Exec("live-" + id, tool, args, who);
+        }
+
+        /// <summary>A tela ao vivo direta está aberta: mostra quem está vendo/controlando.</summary>
+        public static void LiveTouch(Controller who)
+        {
+            if (who != null && !who.Equals(Who)) { Who = who; Notify(); }
+        }
+
         static void Loop(int gen)
         {
             var results = new List<object>();
             int fails = 0;
-            long fastUntil = 0, lastCmd = 0;
+            long fastUntil = 0, lastCmd = 0, lastHb = 0;
             while (Running && gen == Volatile.Read(ref generation))
             {
                 var c = Config.Current;
@@ -92,7 +134,10 @@ namespace KiwiRemote
                     { "name", c.Name }, { "platform", "windows" }, { "w", img.Width }, { "h", img.Height },
                     { "links", c.SharedLinks().Select(l => l.Channel).ToArray() }, { "acting", Acting },
                 };
-                var body = new Dictionary<string, object> { { "hb", hb } };
+                // Nuvem mais leve (opção 1): enquanto alguém controla, pergunta a cada 150 ms e só manda o "estou aqui" a cada 4 s.
+                bool fast = c.LiveCloudFast && Now - lastCmd < 15000;
+                var body = new Dictionary<string, object>();
+                if (!fast || Now - lastHb > 4000) { body["hb"] = hb; lastHb = Now; }
                 if (results.Count > 0) body["results"] = results.ToArray();
 
                 Dictionary<string, object> res;
@@ -134,32 +179,29 @@ namespace KiwiRemote
                     var id = Json.Str(cmd, "id");
                     if (id.Length == 0) continue;
                     Dictionary<string, object> cached;
-                    if (recentResults.TryGetValue(id, out cached)) results.Add(new Dictionary<string, object> { { "id", id }, { "result", cached } });
-                    else if (!recentIds.Contains(id)) fresh.Add(cmd);
+                    lock (execLock)
+                    {
+                        if (recentResults.TryGetValue(id, out cached)) results.Add(new Dictionary<string, object> { { "id", id }, { "result", cached } });
+                        else if (!recentIds.Contains(id)) fresh.Add(cmd);
+                    }
                 }
                 if (fresh.Count > 0)
                 {
-                    if (!Acting) { Acting = true; Notify(); }
                     foreach (var cmd in fresh)
                     {
                         if (!Running || gen != Volatile.Read(ref generation)) break;
                         var id = Json.Str(cmd, "id");
-                        Remember(id, null);
                         var who = Controller.From(cmd.ContainsKey("by") ? cmd["by"] : null);
-                        if (!who.Equals(Who)) { Who = who; Notify(); }
-                        Overlay.Begin(who);
-                        Dictionary<string, object> r;
-                        try { r = Device.Run(Json.Str(cmd, "tool"), Json.Obj(cmd.ContainsKey("args") ? cmd["args"] : null)); }
-                        finally { Overlay.End(); }
-                        Remember(id, r);
-                        results.Add(new Dictionary<string, object> { { "id", id }, { "result", r } });
+                        var r = Exec(id, Json.Str(cmd, "tool"), Json.Obj(cmd.ContainsKey("args") ? cmd["args"] : null), who);
+                        if (r != null) results.Add(new Dictionary<string, object> { { "id", id }, { "result", r } });
                     }
                     lastCmd = Now; fastUntil = Now + 90000;
                     continue; // entrega os resultados na hora
                 }
                 if (results.Count > 0) continue;
-                if (Acting && Now - lastCmd > 6000) { Acting = false; Notify(); }
-                wake.WaitOne(Now < fastUntil ? 700 : 10000);
+                if (Acting && Now - lastCmd > 6000 && Now - lastDirect > 6000) { Acting = false; Notify(); }
+                fast = c.LiveCloudFast && Now - lastCmd < 15000;
+                wake.WaitOne(fast ? 150 : Now < fastUntil ? 700 : 10000);
             }
         }
     }

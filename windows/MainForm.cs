@@ -132,8 +132,14 @@ namespace KiwiRemote
             autostart.Checked = AutostartOn();
             autostart.CheckedChanged += (s, e) => SetAutostart(autostart.Checked);
             var autoRow = Row(autostart);
+            var liveSummary = Small(LiveSettingsForm.Summary());
+            var liveRow = Row(Btn("Configurar tela ao vivo", (s, e) =>
+            {
+                using (var f = new LiveSettingsForm()) f.ShowDialog(this);
+                liveSummary.Text = LiveSettingsForm.Summary();
+            }));
             var ver = Small("Versão " + Application.ProductVersion);
-            Fill(setCard, setTitle, nameRow, serverRow, autoRow, ver);
+            Fill(setCard, setTitle, nameRow, serverRow, autoRow, liveSummary, liveRow, ver);
             col.Controls.Add(setCard);
 
             FitWidth(col);
