@@ -144,6 +144,13 @@ class RemoteService : Service() {
         if (c != controller) { controller = c; refreshUi() }
     }
 
+    private val recentIds: LinkedHashMap<String, Boolean> = object : LinkedHashMap<String, Boolean>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 200
+    }
+    private val recentResults: LinkedHashMap<String, JSONObject> = object : LinkedHashMap<String, JSONObject>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>?): Boolean = size > 6
+    }
+
     private fun loop() {
         var results = JSONArray()
         var failures = 0
@@ -181,21 +188,37 @@ class RemoteService : Service() {
             }
 
             if (!running) break
-            if (commands.length() > 0) {
+            // A fila na nuvem pode demorar a refletir o que já foi feito: um comando repetido nunca roda de novo.
+            val fresh = ArrayList<JSONObject>()
+            for (i in 0 until commands.length()) {
+                val c = commands.optJSONObject(i) ?: continue
+                val id = c.optString("id")
+                if (id.isEmpty()) continue
+                val cached: JSONObject? = recentResults[id]
+                when {
+                    cached != null -> results.put(JSONObject().put("id", id).put("result", cached))
+                    recentIds.containsKey(id) -> {}
+                    else -> fresh.add(c)
+                }
+            }
+            if (fresh.isNotEmpty()) {
                 setActing(true)
-                for (i in 0 until commands.length()) {
+                for (c in fresh) {
                     if (!running) break
-                    val c = commands.getJSONObject(i)
+                    val id = c.getString("id")
+                    recentIds[id] = true
                     val who = Controller.from(c.optJSONObject("by"))
                     setController(who)
                     val ov = KiwiAccessibility.instance?.overlay
                     ov?.begin(who)
                     val r = try { Executor.run(c.optString("tool"), c.optJSONObject("args") ?: JSONObject()) } finally { ov?.end() }
-                    results.put(JSONObject().put("id", c.getString("id")).put("result", r))
+                    recentResults[id] = r
+                    results.put(JSONObject().put("id", id).put("result", r))
                 }
                 lastCommandAt = SystemClock.elapsedRealtime()
                 continue // entrega os resultados na hora
             }
+            if (results.length() > 0) continue
 
             val sinceCmd = SystemClock.elapsedRealtime() - lastCommandAt
             if (acting && sinceCmd > 6000) setActing(false)

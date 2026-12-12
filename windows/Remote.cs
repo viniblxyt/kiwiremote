@@ -60,6 +60,24 @@ namespace KiwiRemote
 
         static long Now => DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond;
 
+        // Últimos comandos feitos (ids) e os últimos resultados, para nunca repetir um comando que a nuvem entregou de novo.
+        static readonly HashSet<string> recentIds = new HashSet<string>();
+        static readonly Queue<string> recentOrder = new Queue<string>();
+        static readonly Dictionary<string, Dictionary<string, object>> recentResults = new Dictionary<string, Dictionary<string, object>>();
+        static readonly Queue<string> resultOrder = new Queue<string>();
+
+        static void Remember(string id, Dictionary<string, object> result)
+        {
+            if (result == null)
+            {
+                if (recentIds.Add(id)) { recentOrder.Enqueue(id); while (recentOrder.Count > 200) recentIds.Remove(recentOrder.Dequeue()); }
+                return;
+            }
+            if (!recentResults.ContainsKey(id)) resultOrder.Enqueue(id);
+            recentResults[id] = result;
+            while (resultOrder.Count > 6) recentResults.Remove(resultOrder.Dequeue());
+        }
+
         static void Loop(int gen)
         {
             var results = new List<object>();
@@ -108,27 +126,38 @@ namespace KiwiRemote
                     Notify();
                 }
 
-                var cmds = Json.Arr(res.ContainsKey("commands") ? res["commands"] : null);
-                if (cmds.Length > 0)
+                // A fila na nuvem pode demorar a refletir o que já foi feito: um comando repetido nunca roda de novo.
+                var fresh = new List<Dictionary<string, object>>();
+                foreach (var o in Json.Arr(res.ContainsKey("commands") ? res["commands"] : null))
+                {
+                    var cmd = Json.Obj(o);
+                    var id = Json.Str(cmd, "id");
+                    if (id.Length == 0) continue;
+                    Dictionary<string, object> cached;
+                    if (recentResults.TryGetValue(id, out cached)) results.Add(new Dictionary<string, object> { { "id", id }, { "result", cached } });
+                    else if (!recentIds.Contains(id)) fresh.Add(cmd);
+                }
+                if (fresh.Count > 0)
                 {
                     if (!Acting) { Acting = true; Notify(); }
-                    foreach (var o in cmds)
+                    foreach (var cmd in fresh)
                     {
                         if (!Running || gen != Volatile.Read(ref generation)) break;
-                        var cmd = Json.Obj(o);
                         var id = Json.Str(cmd, "id");
-                        if (id.Length == 0) continue;
+                        Remember(id, null);
                         var who = Controller.From(cmd.ContainsKey("by") ? cmd["by"] : null);
                         if (!who.Equals(Who)) { Who = who; Notify(); }
                         Overlay.Begin(who);
                         Dictionary<string, object> r;
                         try { r = Device.Run(Json.Str(cmd, "tool"), Json.Obj(cmd.ContainsKey("args") ? cmd["args"] : null)); }
                         finally { Overlay.End(); }
+                        Remember(id, r);
                         results.Add(new Dictionary<string, object> { { "id", id }, { "result", r } });
                     }
                     lastCmd = Now; fastUntil = Now + 90000;
                     continue; // entrega os resultados na hora
                 }
+                if (results.Count > 0) continue;
                 if (Acting && Now - lastCmd > 6000) { Acting = false; Notify(); }
                 wake.WaitOne(Now < fastUntil ? 700 : 10000);
             }
