@@ -14,7 +14,15 @@ Cada aparelho gera um endereço secreto: `https://kiwiremote-relay.vercel.app/mc
 
 **Quem tem o endereço controla o aparelho.** Não compartilhe. Se vazar, use "Gerar endereço novo" no app.
 
-Enquanto o controle estiver ligado, uma **bolinha redonda com a estrela amarela** fica na tela. Ela fica laranja e pulsando quando a IA está agindo. Para parar tudo:
+Enquanto o controle estiver ligado, uma **bolinha de vidro com a estrela amarela** fica na tela. Quando alguém está controlando:
+
+- um **cursor colorido** com o nome de quem controla mostra onde cada toque ou clique acontece;
+- um **aviso no topo** diz quem é: "A IA está controlando seu dispositivo" ou "Claude está controlando seu dispositivo";
+- a bolinha ganha um anel girando na mesma cor.
+
+A IA escolhe o próprio nome e cor com `set_identity`. Se não escolher, fica amarelo e "A IA".
+
+Para parar tudo:
 
 - segure a bolinha por 1 segundo, ou
 - toque em **PARAR TUDO** no app ou na notificação (Android), ou
@@ -41,16 +49,28 @@ Nada acontece até você tocar em **Ligar o controle remoto**.
 
 ## Controlar um aparelho pelo outro
 
+Por código (dois aparelhos seus):
+
 1. Deixe os dois ligados no KiwiRemote.
 2. Num deles toque em **Mostrar código** (vale 10 minutos, uma vez só).
 3. No outro, toque em **Digitar código**.
-4. Na lista **Aparelhos vinculados**, toque em **Controlar** para ver e mexer na tela do outro.
+4. Em **Seus outros aparelhos**, toque em **Controlar** para ver e mexer na tela do outro.
 
 Depois de vinculados, o endereço MCP de qualquer um dos dois também alcança o outro: a IA usa `list_devices` e escolhe com o parâmetro `device`.
 
+Por endereço (você mesmo, sem IA):
+
+1. No aparelho que vai ser controlado, copie o **Endereço MCP**.
+2. No outro, toque em **Conectar colando um endereço MCP** (Windows: **Conectar por endereço**) e cole.
+3. Toque em **Controlar**. No aparelho controlado aparece "<seu nome> está controlando seu dispositivo", com o cursor azul.
+
+Esse jeito vale só para quem colou: a IA do outro endereço não ganha acesso. Use só o endereço de um aparelho seu, ou de alguém que deixou.
+
 ## Ferramentas que a IA recebe
 
-`list_devices`, `screenshot`, `get_ui`, `tap`, `swipe`, `scroll`, `type_text`, `press_key`, `open_app`, `list_apps`, `mouse_move`, `wait`.
+`set_identity`, `list_devices`, `device_info`, `screenshot`, `get_ui`, `tap`, `swipe`, `scroll`, `type_text`, `press_key`, `open_app`, `open_url`, `list_apps`, `wait_for`, `clipboard_set`, `clipboard_get`, `mouse_move`, `wait` e `batch` (até 20 passos numa chamada só).
+
+As ações aceitam `screenshot: true` para já devolver a tela nova, sem outra chamada. No Windows, `tap` com `text` acha o botão pelo nome na janela em foco.
 
 ## Limites
 

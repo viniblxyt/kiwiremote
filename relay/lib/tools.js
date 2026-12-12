@@ -71,7 +71,7 @@ export const TOOLS = [
   {
     name: 'get_ui',
     title: 'Read screen elements',
-    description: 'Android: list the visible on-screen elements (text, description, type, id, whether clickable or editable, and bounds/center in screenshot coordinates), plus the app in front. Windows: list the open windows and which one is focused.',
+    description: 'Android: list the visible on-screen elements (text, description, type, id, whether clickable or editable, and bounds/center in screenshot coordinates), plus the app in front. Windows: list the open windows, which one is focused, and the named elements (buttons, fields, texts) of the focused window with their centers.',
     inputSchema: { type: 'object', properties: { device } },
     annotations: { readOnlyHint: true },
   },
@@ -85,14 +85,14 @@ export const TOOLS = [
   {
     name: 'tap',
     title: 'Tap / click',
-    description: 'Tap (Android) or click (Windows) at x,y in screenshot coordinates. On Android you can instead pass "text" to tap the visible element whose text or description contains it. Options: long_press (hold ~0.8 s), double (double tap/click), button (Windows: left, right or middle).',
+    description: 'Tap (Android) or click (Windows) at x,y in screenshot coordinates. You can instead pass "text" to tap the visible element whose text or description contains it (Windows: in the focused window). Options: long_press (hold ~0.8 s), double (double tap/click), button (Windows: left, right or middle).',
     inputSchema: {
       type: 'object',
       properties: {
         device,
         x: num('X in screenshot pixels.'),
         y: num('Y in screenshot pixels.'),
-        text: { type: 'string', description: 'Android only: tap the element whose text or description contains this (case-insensitive) instead of x,y.' },
+        text: { type: 'string', description: 'Tap the element whose text or description contains this (case-insensitive) instead of x,y. Windows: only in the focused window.' },
         long_press: { type: 'boolean', description: 'Hold for about 0.8 s.' },
         double: { type: 'boolean', description: 'Double tap / double click.' },
         button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Windows only. Default left.' },
@@ -175,7 +175,7 @@ export const TOOLS = [
   {
     name: 'wait_for',
     title: 'Wait for text',
-    description: 'Wait until a text appears on screen (Android: any element text/description; Windows: a window title), up to timeout seconds (default 10, max 25). Returns as soon as it appears. gone: true waits for the text to disappear instead.',
+    description: 'Wait until a text appears on screen (Android: any element text/description; Windows: a window title or an element of the focused window), up to timeout seconds (default 10, max 25). Returns as soon as it appears. gone: true waits for the text to disappear instead.',
     inputSchema: {
       type: 'object',
       properties: {
