@@ -64,8 +64,15 @@ export const TOOLS = [
   {
     name: 'screenshot',
     title: 'See the screen',
-    description: 'Take a screenshot of the device screen. Returns a JPEG image; its pixel size is the coordinate space for every other tool.',
-    inputSchema: { type: 'object', properties: { device } },
+    description: 'Take a screenshot of the device screen. Returns a JPEG image; its pixel size is the coordinate space for every other tool. Optional max_side and quality return a smaller, faster image; then the text says the scale to use for coordinates.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device,
+        max_side: { type: 'number', minimum: 320, maximum: 1280, description: 'Optional: longest side of the returned image in pixels (default 1280).' },
+        quality: { type: 'number', minimum: 20, maximum: 90, description: 'Optional: JPEG quality 20-90 (default 60).' },
+      },
+    },
     annotations: { readOnlyHint: true },
   },
   {
@@ -231,7 +238,10 @@ export const TOOLS = [
   },
 ];
 
-export const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
+// Ferramentas que só os apps KiwiRemote usam (a IA não vê): live_connect abre a ligação direta da tela ao vivo
+// (mesmo Wi-Fi ou pela internet), trocando os endereços dos dois aparelhos pela ponte.
+export const HIDDEN_TOOLS = new Set(['live_connect']);
+export const TOOL_NAMES = new Set([...TOOLS.map((t) => t.name), ...HIDDEN_TOOLS]);
 export const LOCAL_TOOLS = new Set(TOOLS.filter((t) => t.local).map((t) => t.name));
 export const PUBLIC_TOOLS = TOOLS.map(({ local, ...t }) => t);
 

@@ -95,6 +95,33 @@ object Prefs {
 
     fun serverOf(c: Context, l: Linked) = l.server.ifEmpty { server(c) }
 
+    // ---------- tela ao vivo (as 3 opções) ----------
+    // 1. nuvem mais leve (padrão ligada)  2. direto no mesmo Wi-Fi (padrão ligada)  3. vídeo pela internet (padrão desligada)
+    const val DEFAULT_PORT = 47800
+    const val DEFAULT_STUN = "stun.l.google.com:19302, stun.cloudflare.com:3478"
+    val QUALITY_NAMES = listOf("Baixa", "Média", "Alta")
+    val FPS_CHOICES = listOf(3, 5, 10, 15, 20, 30)
+
+    fun liveCloudFast(c: Context) = sp(c).getBoolean("live_cloud", true)
+    fun setLiveCloudFast(c: Context, v: Boolean) { sp(c).edit().putBoolean("live_cloud", v).apply() }
+    fun liveWifi(c: Context) = sp(c).getBoolean("live_wifi", true)
+    fun setLiveWifi(c: Context, v: Boolean) { sp(c).edit().putBoolean("live_wifi", v).apply() }
+    fun liveInternet(c: Context) = sp(c).getBoolean("live_internet", false)
+    fun setLiveInternet(c: Context, v: Boolean) { sp(c).edit().putBoolean("live_internet", v).apply() }
+    /** 0 = baixa, 1 = média, 2 = alta. */
+    fun liveQuality(c: Context) = sp(c).getInt("live_quality", 1).coerceIn(0, 2)
+    fun setLiveQuality(c: Context, v: Int) { sp(c).edit().putInt("live_quality", v.coerceIn(0, 2)).apply() }
+    fun liveFps(c: Context) = sp(c).getInt("live_fps", 10).let { if (it in FPS_CHOICES) it else 10 }
+    fun setLiveFps(c: Context, v: Int) { sp(c).edit().putInt("live_fps", v).apply() }
+    fun livePort(c: Context) = sp(c).getInt("live_port", DEFAULT_PORT).let { if (it in 1024..65535) it else DEFAULT_PORT }
+    fun setLivePort(c: Context, v: Int) { sp(c).edit().putInt("live_port", if (v in 1024..65535) v else DEFAULT_PORT).apply() }
+    fun liveStun(c: Context): String = sp(c).getString("live_stun", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_STUN
+    fun setLiveStun(c: Context, v: String) { sp(c).edit().putString("live_stun", v.trim().take(200)).apply() }
+
+    /** Lado maior da imagem da prévia (pixels) para a qualidade escolhida. */
+    fun liveSide(c: Context) = when (liveQuality(c)) { 0 -> 540; 1 -> 720; else -> 1080 }
+    fun liveJpeg(c: Context) = when (liveQuality(c)) { 0 -> 40; 1 -> 55; else -> 70 }
+
     /**
      * Lê um endereço MCP do KiwiRemote colado pelo usuário: https://servidor/mcp/TOKEN.
      * Devolve (servidor, token) ou null.

@@ -29,7 +29,16 @@ class ViewerActivity : Activity() {
     private val exec = Executors.newSingleThreadExecutor()
     private lateinit var image: ImageView
     private lateinit var info: TextView
+    private lateinit var mode: TextView
     private var bmp: Bitmap? = null
+    /** Tamanho da tela do outro aparelho na escala dos toques (pode ser maior que a imagem da prévia). */
+    @Volatile private var stdW = 0
+    @Volatile private var stdH = 0
+    @Volatile private var client: LiveClient? = null
+    @Volatile private var nextDirectTry = 0L
+    @Volatile private var frames = 0
+    @Volatile private var fps = 0
+    private var loopThread: Thread? = null
     private var token = ""
     private var server = ""
     private var platform = ""
@@ -64,11 +73,15 @@ class ViewerActivity : Activity() {
         liveBtn.setOnClickListener {
             live = !live
             liveBtn.text = if (live) "● Ao vivo" else "○ Pausado"
-            if (live) refresh()
+            if (!live) { val c = client; client = null; if (c != null) Thread { c.close() }.start(); mode.text = "Pausado" }
+            else nextDirectTry = 0
         }
         top.addView(liveBtn, Ui.wrap(this, 6))
-        top.addView(chip("↻") { lastShot = 0; refresh() }, Ui.wrap(this, 6))
+        top.addView(chip("↻") { lastShot = 0; nextDirectTry = 0; refresh() }, Ui.wrap(this, 6))
+        top.addView(chip("⚙") { startActivity(android.content.Intent(this, LiveSettingsActivity::class.java)) }, Ui.wrap(this, 6))
         root.addView(top)
+        mode = Ui.text(this, "", 11f, Ui.MUTED).apply { setPadding(dp(14), 0, dp(12), dp(4)) }
+        root.addView(mode)
 
         image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -127,13 +140,21 @@ class ViewerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         visible = true
-        refresh()
-        liveLoop()
+        nextDirectTry = 0
+        val t = Thread({ mainLoop() }, "kiwiremote-viewer")
+        loopThread = t
+        t.start()
+        fpsLoop()
     }
 
     override fun onPause() {
         super.onPause()
         visible = false
+        loopThread?.interrupt()
+        loopThread = null
+        val c = client
+        client = null
+        if (c != null) Thread { c.close() }.start()
     }
 
     override fun onDestroy() {
@@ -141,34 +162,94 @@ class ViewerActivity : Activity() {
         super.onDestroy()
     }
 
-    /** Quem aparece no outro aparelho como controlando. */
-    private fun by() = JSONObject().put("name", Prefs.name(this))
+    /**
+     * Tela ao vivo: tenta a ligação direta (Wi-Fi ou internet, conforme as configurações); se não fechar,
+     * pega a tela pela nuvem em sequência, sem pausa, e tenta o direto de novo a cada 30 s.
+     */
+    private fun mainLoop() {
+        val me = Thread.currentThread()
+        while (visible && loopThread === me) {
+            try {
+                if (!live) { Thread.sleep(300); continue }
+                val c = client
+                if (c != null && c.direct) { Thread.sleep(250); continue }
+                if (c != null) { client = null; c.close(); setMode("Pela nuvem · ${c.why}") }
+                val now = SystemClock.elapsedRealtime()
+                if (now >= nextDirectTry && (Prefs.liveWifi(this) || Prefs.liveInternet(this))) {
+                    nextDirectTry = now + 30_000
+                    setMode("Tentando ligação direta…")
+                    val n = LiveClient(this, server, token, by()) { data, sw, sh -> if (live) onFrame(data, sw, sh) }
+                    val ok = try { n.connect() } catch (e: InterruptedException) { n.close(); break }
+                    if (ok && visible && loopThread === me) {
+                        client = n
+                        setMode(if (n.route == "wifi") "Ao vivo direto pelo Wi-Fi" else "Ao vivo direto pela internet")
+                        continue
+                    }
+                    n.close()
+                    setMode("Pela nuvem · ${n.why}")
+                }
+                if (!busy) refresh(true)
+                val gap = if (Prefs.liveCloudFast(this)) 60L else 1200L
+                Thread.sleep(gap)
+            } catch (e: InterruptedException) {
+                break
+            } catch (e: Exception) {
+                try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
+            }
+        }
+    }
 
-    private fun liveLoop() {
+    private fun setMode(s: String) = runOnUiThread { mode.text = s }
+
+    private fun fpsLoop() {
         image.postDelayed({
             if (!visible) return@postDelayed
-            if (live && !busy && SystemClock.elapsedRealtime() - lastShot > 1200) refresh()
-            liveLoop()
-        }, 600)
+            fps = frames; frames = 0
+            val c = client
+            if (c != null && c.direct) mode.text = (if (c.route == "wifi") "Ao vivo direto pelo Wi-Fi" else "Ao vivo direto pela internet") + " · $fps quadros/s"
+            fpsLoop()
+        }, 1000)
     }
+
+    private fun onFrame(data: ByteArray, sw: Int, sh: Int) {
+        val b = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return
+        frames++
+        runOnUiThread {
+            stdW = sw; stdH = sh
+            bmp = b; image.setImageBitmap(b)
+        }
+    }
+
+    /** Quem aparece no outro aparelho como controlando. */
+    private fun by() = JSONObject().put("name", Prefs.name(this))
 
     private fun show(r: JSONObject, fallback: String) {
         val data = Relay.imageOf(r)
         val txt = Relay.textOf(r)
         val b = data?.let { val bytes = Base64.decode(it, Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+        val esc = Regex("escala (\\d+)x(\\d+)").find(txt)
+        if (b != null) frames++
         runOnUiThread {
-            if (b != null) { bmp = b; image.setImageBitmap(b) }
+            if (b != null) {
+                bmp = b; image.setImageBitmap(b)
+                if (esc != null) { stdW = esc.groupValues[1].toInt(); stdH = esc.groupValues[2].toInt() } else { stdW = b.width; stdH = b.height }
+            }
             val first = txt.lineSequence().firstOrNull()?.takeIf { !it.startsWith("Screenshot ") }
             info.text = if (r.optBoolean("isError")) "⚠ $txt" else first ?: fallback
         }
     }
 
-    private fun refresh() {
+    /** Pega a tela pela nuvem. inline = já está na thread da tela ao vivo. */
+    private fun refresh(inline: Boolean = false) {
         if (busy) return
+        val c = client
+        if (c != null && c.direct) return
         busy = true
-        exec.execute {
+        val job = Runnable {
             try {
-                val r = Relay.callTool(server, token, "screenshot", JSONObject().put("_by", by()))
+                val args = JSONObject().put("_by", by())
+                if (Prefs.liveCloudFast(this)) args.put("max_side", Prefs.liveSide(this)).put("quality", Prefs.liveJpeg(this))
+                val r = Relay.callTool(server, token, "screenshot", args)
                 show(r, if (platform == "windows") "Toque = clique, arraste = arrastar, segure = clique direito." else "Toque para tocar, arraste para deslizar, segure para toque longo.")
             } catch (e: Exception) {
                 runOnUiThread { info.text = "Não deu para ver a tela: ${e.message}" }
@@ -177,15 +258,26 @@ class ViewerActivity : Activity() {
                 busy = false
             }
         }
+        if (inline) job.run() else exec.execute(job)
     }
 
-    /** Manda a ação já pedindo a tela nova de volta, numa ida só. */
+    /** Manda a ação: pela ligação direta quando ela está aberta; senão pela nuvem, já pedindo a tela nova de volta. */
     private fun send(tool: String, args: JSONObject) {
         info.text = "Enviando…"
-        busy = true
         exec.execute {
+            val c = client
+            if (c != null && c.direct) {
+                val r = c.command(tool, args)
+                if (r != null) {
+                    runOnUiThread { info.text = if (r.optBoolean("ok")) "Pronto." else "⚠ " + r.optString("text").lineSequence().firstOrNull() }
+                    return@execute
+                }
+            }
+            busy = true
             try {
-                val r = Relay.callTool(server, token, tool, args.put("_by", by()).put("screenshot", true))
+                val a = args.put("_by", by()).put("screenshot", true)
+                if (Prefs.liveCloudFast(this)) a.put("max_side", Prefs.liveSide(this)).put("quality", Prefs.liveJpeg(this))
+                val r = Relay.callTool(server, token, tool, a)
                 show(r, "Pronto.")
             } catch (e: Exception) {
                 runOnUiThread { info.text = "Falhou: ${e.message}" }
@@ -204,7 +296,10 @@ class ViewerActivity : Activity() {
         val ox = (vw - b.width * s) / 2; val oy = (vh - b.height * s) / 2
         val ix = (x - ox) / s; val iy = (y - oy) / s
         if (ix < 0 || iy < 0 || ix > b.width || iy > b.height) return null
-        return ix.toDouble() to iy.toDouble()
+        // a prévia pode vir menor que a tela: os toques vão na escala padrão do outro aparelho
+        val kx = if (stdW > 0) stdW.toDouble() / b.width else 1.0
+        val ky = if (stdH > 0) stdH.toDouble() / b.height else 1.0
+        return ix * kx to iy * ky
     }
 
     private fun setupTouch() {

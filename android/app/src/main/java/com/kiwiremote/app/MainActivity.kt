@@ -189,6 +189,15 @@ class MainActivity : Activity() {
         adv.addView(Ui.secondary(this, "Mudar nome") {
             ask("Nome deste aparelho", Prefs.name(this)) { Prefs.setName(this, it); build() }
         }, Ui.lp(this, 8))
+        val modes = listOfNotNull(
+            if (Prefs.liveCloudFast(this)) "nuvem leve" else "nuvem",
+            if (Prefs.liveWifi(this)) "Wi-Fi direto" else null,
+            if (Prefs.liveInternet(this)) "vídeo pela internet" + (if (Projection.active) " (fluido)" else "") else null,
+        )
+        adv.addView(Ui.text(this, "Tela ao vivo: ${modes.joinToString(", ")} · qualidade ${Prefs.QUALITY_NAMES[Prefs.liveQuality(this)].lowercase()}", 14f), Ui.lp(this, 12))
+        adv.addView(Ui.secondary(this, "Configurar tela ao vivo") {
+            startActivity(Intent(this, LiveSettingsActivity::class.java))
+        }, Ui.lp(this, 8))
         adv.addView(Ui.text(this, "Servidor: ${Prefs.server(this)}", 12f, Ui.MUTED), Ui.lp(this, 12))
         adv.addView(Ui.secondary(this, "Mudar servidor") {
             ask("Servidor (https://…)", Prefs.server(this)) { Prefs.setServer(this, it); build() }

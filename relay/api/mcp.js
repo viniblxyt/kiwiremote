@@ -11,7 +11,7 @@ import {
 } from '../lib/tools.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const SERVER = { name: 'kiwiremote', title: 'KiwiRemote', version: '2.0.0' };
+const SERVER = { name: 'kiwiremote', title: 'KiwiRemote', version: '2.1.0' };
 const ONLINE_MS = 40_000;
 const WAIT_MS = 52_000;
 
@@ -156,6 +156,11 @@ async function callTool(ch, name, args) {
   if (LOCAL_TOOLS.has(name)) return textResult('Pronto.');
 
   const { device, _by, ...rest } = args;
+  if (name === 'live_connect') {
+    const cands = Array.isArray(rest.cands) ? rest.cands.filter((c) => typeof c === 'string' && c.length <= 60).slice(0, 8) : [];
+    if (typeof rest.sid !== 'string' || !/^[a-f0-9]{16}$/.test(rest.sid)) return textResult('sid inválido.', true);
+    rest.cands = cands;
+  }
   if (name === 'batch') {
     const acts = Array.isArray(rest.actions) ? rest.actions : null;
     if (!acts || !acts.length) return textResult('Passe "actions": uma lista de passos, cada um com "tool".', true);
@@ -172,11 +177,11 @@ async function callTool(ch, name, args) {
   const start = Date.now();
   let checks = 0;
   while (Date.now() - start < WAIT_MS) {
-    await sleep(checks < 12 ? 200 : 400);
+    await sleep(checks < 20 ? 150 : 400);
     checks++;
     const r = await getResult(target.ch, cmd.id);
     if (r) return toMcp(r);
-    if (checks % 8 === 0) {
+    if (checks % 10 === 0) {
       const q = await getQueue(target.ch);
       if (!q.some((c) => c.id === cmd.id)) {
         const again = await getResult(target.ch, cmd.id);

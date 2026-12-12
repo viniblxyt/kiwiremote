@@ -112,51 +112,74 @@ class KiwiAccessibility : AccessibilityService() {
 
     // ---------- comandos ----------
 
-    fun screenshot(): JSONObject {
-        val first = screenshotOnce()
+    /**
+     * Screenshot para a IA ou para a prévia. max_side e quality (opcionais) devolvem uma imagem menor;
+     * as coordenadas dos toques continuam na escala padrão (imageSize), e o texto diz isso.
+     */
+    fun screenshot(a: JSONObject = JSONObject()): JSONObject {
+        val first = screenshotOnce(a)
         if (first.optBoolean("ok") || first.optString("text").indexOf("seguidos") < 0) return first
         Thread.sleep(450)
-        return screenshotOnce()
+        return screenshotOnce(a)
     }
 
-    private fun screenshotOnce(): JSONObject {
+    @Volatile private var lastCaptureError: String? = null
+
+    /** Captura a tela inteira (resolução real). Devolve null se não deu; o motivo fica em lastCaptureError. */
+    fun captureBitmap(): Bitmap? {
         val latch = CountDownLatch(1)
         var bmp: Bitmap? = null
         var err: String? = null
         val exec = Executors.newSingleThreadExecutor()
-        takeScreenshot(Display.DEFAULT_DISPLAY, exec, object : TakeScreenshotCallback {
-            override fun onSuccess(result: ScreenshotResult) {
-                try {
-                    val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
-                    bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
-                    hw?.recycle()
-                    result.hardwareBuffer.close()
-                } catch (e: Exception) { err = e.message }
-                latch.countDown()
-            }
-            override fun onFailure(errorCode: Int) {
-                err = when (errorCode) {
-                    ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "screenshots muito seguidos, espere um instante"
-                    ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "esta tela é protegida (por exemplo app de banco ou senha) e o Android não deixa capturar"
-                    else -> "falha ao capturar a tela (código $errorCode)"
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, exec, object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    try {
+                        val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                        bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                        hw?.recycle()
+                        result.hardwareBuffer.close()
+                    } catch (e: Exception) { err = e.message }
+                    latch.countDown()
                 }
-                latch.countDown()
-            }
-        })
-        latch.await(6, TimeUnit.SECONDS)
-        exec.shutdown()
-        val full = bmp ?: return fail(err ?: "não consegui capturar a tela")
+                override fun onFailure(errorCode: Int) {
+                    err = when (errorCode) {
+                        ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "screenshots muito seguidos, espere um instante"
+                        ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "esta tela é protegida (por exemplo app de banco ou senha) e o Android não deixa capturar"
+                        else -> "falha ao capturar a tela (código $errorCode)"
+                    }
+                    latch.countDown()
+                }
+            })
+            latch.await(6, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            err = e.message
+        } finally {
+            exec.shutdown()
+        }
+        lastCaptureError = if (bmp == null) (err ?: "não consegui capturar a tela") else null
+        return bmp
+    }
+
+    private fun screenshotOnce(a: JSONObject): JSONObject {
+        // com a gravação de tela ligada (vídeo fluido), usa o quadro mais novo dela
+        val proj = if (Projection.active) Projection.latest() else null
+        val full = proj ?: captureBitmap() ?: return fail(lastCaptureError ?: "não consegui capturar a tela")
         val (iw, ih) = imageSize()
-        val img = if (full.width != iw || full.height != ih) Bitmap.createScaledBitmap(full, iw, ih, true) else full
+        val side = if (a.has("max_side")) a.optInt("max_side", 1280).coerceIn(320, MAX_SIDE.toInt()) else MAX_SIDE.toInt()
+        val q = if (a.has("quality")) a.optInt("quality", 60).coerceIn(20, 90) else 60
+        val k = min(1f, side.toFloat() / max(iw, ih))
+        val ow = max(1, (iw * k).roundToInt()); val oh = max(1, (ih * k).roundToInt())
+        val img = if (full.width != ow || full.height != oh) Bitmap.createScaledBitmap(full, ow, oh, true) else full
         val out = ByteArrayOutputStream()
-        img.compress(Bitmap.CompressFormat.JPEG, 60, out)
+        img.compress(Bitmap.CompressFormat.JPEG, q, out)
         if (img !== full) img.recycle()
-        full.recycle()
+        if (proj == null) full.recycle()
         val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         val app = foregroundPackage.ifEmpty { rootInActiveWindow?.packageName?.toString() ?: "" }
-        return JSONObject().put("ok", true)
-            .put("text", "Screenshot ${iw}x${ih} (use estas coordenadas). App na frente: $app")
-            .put("image", "data:image/jpeg;base64,$b64")
+        val text = if (ow == iw && oh == ih) "Screenshot ${iw}x${ih} (use estas coordenadas). App na frente: $app"
+        else "Screenshot reduzido ${ow}x${oh}; para tocar use a escala ${iw}x${ih} (multiplique por ${"%.3f".format(java.util.Locale.US, iw.toFloat() / ow)}). App na frente: $app"
+        return JSONObject().put("ok", true).put("text", text).put("image", "data:image/jpeg;base64,$b64")
     }
 
     fun getUi(): JSONObject {
