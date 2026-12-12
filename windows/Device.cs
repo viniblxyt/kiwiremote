@@ -76,8 +76,8 @@ namespace KiwiRemote
 
         static Dictionary<string, object> Batch(Dictionary<string, object> a)
         {
-            var steps = Json.Arr(a.ContainsKey("steps") ? a["steps"] : null);
-            if (steps.Length == 0) return Fail("Informe steps: uma lista de passos.");
+            var steps = Json.Arr(a.ContainsKey("actions") ? a["actions"] : null);
+            if (steps.Length == 0) return Fail("Passe actions: uma lista de passos.");
             if (steps.Length > 20) return Fail("No máximo 20 passos por batch.");
             var sw = Stopwatch.StartNew();
             var log = new List<string>();
