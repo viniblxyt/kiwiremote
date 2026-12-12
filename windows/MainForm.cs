@@ -25,72 +25,97 @@ namespace KiwiRemote
         const int HotkeyId = 0x4B52;
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
+        readonly Label stateTitle = new Label();
+        readonly Panel stateDot = new Panel();
+        readonly Panel whoPill = new Panel();
+
         public MainForm()
         {
             Text = "KiwiRemote";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             BackColor = Star.Bg;
+            ForeColor = Star.Text;
             Font = new Font("Segoe UI", 10f);
             AutoScaleDimensions = new SizeF(96f, 96f);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 720);
+            ClientSize = new Size(560, 760);
             MinimumSize = new Size(480, 420);
+            Overlay.Init(this);
+            Native.UseDarkTitleBar(this);
 
             var col = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-                AutoScroll = true, Padding = new Padding(16),
+                AutoScroll = true, Padding = new Padding(16), BackColor = Star.Bg,
             };
             Controls.Add(col);
             col.Resize += (s, e) => FitWidth(col);
 
             // cabeçalho
-            var head = new Panel { Height = 64, Margin = new Padding(0, 0, 0, 8) };
-            var logo = new Panel { Size = new Size(56, 56), Location = new Point(0, 4) };
-            logo.Paint += (s, e) => Star.DrawBadge(e.Graphics, new RectangleF(0, 0, logo.Width - 1, logo.Height - 1), Star.Yellow, 0);
-            var title = new Label { Text = "KiwiRemote", Font = new Font("Segoe UI", 18f, FontStyle.Bold), AutoSize = true, Location = new Point(66, 2) };
-            var sub = new Label { Text = "Deixe uma IA controlar este PC pelo MCP", ForeColor = Star.Muted, AutoSize = true, Location = new Point(68, 38) };
+            var head = new Panel { Height = 68, Margin = new Padding(0, 0, 0, 10) };
+            var logo = new Panel { Size = new Size(60, 60), Location = new Point(0, 4) };
+            typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.SetValue(logo, true);
+            logo.Paint += (s, e) => { e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; Star.DrawIcon(e.Graphics, new RectangleF(0, 0, logo.Width - 1, logo.Height - 1)); };
+            var title = new Label { Text = "KiwiRemote", Font = new Font("Segoe UI", 19f, FontStyle.Bold), AutoSize = true, Location = new Point(72, 2), ForeColor = Star.Text };
+            var sub = new Label { Text = "Controle este PC por IA (MCP) ou por outro aparelho seu", ForeColor = Star.Muted, AutoSize = true, Location = new Point(74, 40) };
             head.Controls.AddRange(new Control[] { logo, title, sub });
             col.Controls.Add(head);
 
             // estado
             var stateCard = Card();
-            status.Margin = new Padding(0, 0, 0, 8); status.Font = new Font("Segoe UI", 10.5f);
-            bigButton.Height = 52; bigButton.FlatStyle = FlatStyle.Flat; bigButton.FlatAppearance.BorderSize = 0;
-            bigButton.Font = new Font("Segoe UI", 12f, FontStyle.Bold); bigButton.ForeColor = Color.White; bigButton.Cursor = Cursors.Hand;
+            var stateRow = new Panel { Height = 30, Margin = new Padding(0, 0, 0, 6) };
+            stateDot.Size = new Size(14, 14); stateDot.Location = new Point(0, 8);
+            stateDot.Paint += (s, e) =>
+            {
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                e.Graphics.Clear(Star.Card);
+                using (var b = new SolidBrush(stateDot.ForeColor)) e.Graphics.FillEllipse(b, 1, 1, stateDot.Width - 3, stateDot.Height - 3);
+            };
+            stateTitle.Font = new Font("Segoe UI", 12.5f, FontStyle.Bold); stateTitle.AutoSize = true; stateTitle.Location = new Point(22, 2); stateTitle.ForeColor = Star.Text;
+            stateRow.Controls.AddRange(new Control[] { stateDot, stateTitle });
+            status.Margin = new Padding(0, 0, 0, 8); status.ForeColor = Star.Muted;
+            whoPill.Height = 34; whoPill.Margin = new Padding(0, 0, 0, 10); whoPill.Visible = false;
+            whoPill.Paint += (s, e) => PaintPill(e.Graphics, whoPill.ClientRectangle, Remote.Who);
+            bigButton.Height = 54; bigButton.FlatStyle = FlatStyle.Flat; bigButton.FlatAppearance.BorderSize = 0;
+            bigButton.Font = new Font("Segoe UI", 12.5f, FontStyle.Bold); bigButton.ForeColor = Color.White; bigButton.Cursor = Cursors.Hand;
             bigButton.Click += (s, e) => { if (Remote.Running) Remote.StopAll(); else Remote.Start(); };
-            var hint = Small("Enquanto estiver ligado, uma bolinha com a estrela fica na tela e brilha em laranja quando a IA age. " +
+            var hint = Small("Enquanto estiver ligado, a bolinha da estrela fica na tela. Quando alguém controla, aparecem um cursor colorido com o nome e um aviso no topo. " +
                              "Para parar: segure a bolinha, use o botão acima, o ícone perto do relógio ou Ctrl+Alt+K.");
-            Fill(stateCard, status, bigButton, hint);
+            Fill(stateCard, stateRow, status, whoPill, bigButton, hint);
             col.Controls.Add(stateCard);
 
             // endereço MCP
             var addrCard = Card();
             var addrTitle = Bold("Endereço MCP deste PC");
-            address.ReadOnly = true; address.BackColor = Color.White; address.Font = new Font("Consolas", 9.5f);
+            address.ReadOnly = true; address.BackColor = Star.Card2; address.ForeColor = Star.Text; address.BorderStyle = BorderStyle.FixedSingle; address.Font = new Font("Consolas", 10f);
             var addrButtons = Row(
-                Btn("Copiar", (s, e) => { Clipboard.SetText(Config.Current.McpUrl); Toast("Endereço copiado. Cole como conector MCP na sua IA."); }),
+                Btn("Copiar", (s, e) => { Clipboard.SetText(Config.Current.McpUrl); Toast("Endereço copiado. Cole como conector MCP na sua IA."); }, true),
                 showBtn,
-                Btn("Gerar endereço novo", (s, e) => Regenerate()));
-            showBtn.Text = "Mostrar"; showBtn.AutoSize = true; showBtn.Click += (s, e) => { reveal = !reveal; RefreshUi(); };
+                Btn("Gerar novo", (s, e) => Regenerate()));
+            Style(showBtn, false); showBtn.Text = "Mostrar"; showBtn.Click += (s, e) => { reveal = !reveal; RefreshUi(); };
             var addrHint = Small("Na sua IA (Claude, ChatGPT e outras), adicione um conector MCP personalizado com este endereço. " +
                                  "Quem tiver o endereço controla este PC: não compartilhe. Se vazar, gere um novo.");
             Fill(addrCard, addrTitle, address, addrButtons, addrHint);
             col.Controls.Add(addrCard);
 
-            // aparelhos vinculados
+            // outros aparelhos
             var linkCard = Card();
-            var linkTitle = Bold("Aparelhos vinculados");
-            links.Height = 96; links.IntegralHeight = false;
+            var linkTitle = Bold("Seus outros aparelhos");
+            links.Height = 132; links.IntegralHeight = false; links.BorderStyle = BorderStyle.None;
+            links.BackColor = Star.Card2; links.ForeColor = Star.Text;
+            links.DrawMode = DrawMode.OwnerDrawFixed; links.ItemHeight = 44;
+            links.DrawItem += DrawLink;
             links.DoubleClick += (s, e) => ControlSelected();
             var linkButtons = Row(
-                Btn("Controlar", (s, e) => ControlSelected()),
-                Btn("Desvincular", (s, e) => Unlink()),
+                Btn("Controlar", (s, e) => ControlSelected(), true),
+                Btn("Remover", (s, e) => Unlink()),
                 Btn("Mostrar código", (s, e) => CreateCode()),
-                Btn("Digitar código", (s, e) => RedeemCode()));
-            var linkHint = Small("Vincule o celular (ou outro PC) para controlar um pelo outro, e para a IA deste endereço alcançar os dois. " +
-                                 "Toque em \"Mostrar código\" num aparelho e digite o código no outro. Os dois precisam estar ligados.");
+                Btn("Digitar código", (s, e) => RedeemCode()),
+                Btn("Conectar por endereço", (s, e) => ConnectAddress()));
+            var linkHint = Small("Por código: vincula dois aparelhos seus, e a IA deste endereço alcança os dois. " +
+                                 "Por endereço: cole o endereço MCP de outro aparelho para controlar ele daqui, você mesmo, sem IA. " +
+                                 "Lá aparece \"" + Config.Current.Name + " está controlando seu dispositivo\".");
             Fill(linkCard, linkTitle, links, linkButtons, linkHint);
             col.Controls.Add(linkCard);
 
@@ -98,15 +123,17 @@ namespace KiwiRemote
             var setCard = Card();
             var setTitle = Bold("Ajustes");
             nameBox.Width = 220; serverBox.Width = 300;
-            var nameRow = Row(new Label { Text = "Nome:", AutoSize = true, Margin = new Padding(0, 6, 4, 0) }, nameBox,
+            foreach (var tb in new[] { nameBox, serverBox }) { tb.BackColor = Star.Card2; tb.ForeColor = Star.Text; tb.BorderStyle = BorderStyle.FixedSingle; }
+            var nameRow = Row(new Label { Text = "Nome:", AutoSize = true, Margin = new Padding(0, 8, 4, 0), ForeColor = Star.Muted }, nameBox,
                 Btn("Salvar", (s, e) => { var n = nameBox.Text.Trim(); if (n.Length > 0) { Config.Current.Name = n.Length > 40 ? n.Substring(0, 40) : n; Config.Current.Save(); Remote.Poke(); Toast("Nome salvo."); } }));
-            var serverRow = Row(new Label { Text = "Servidor:", AutoSize = true, Margin = new Padding(0, 6, 4, 0) }, serverBox,
+            var serverRow = Row(new Label { Text = "Servidor:", AutoSize = true, Margin = new Padding(0, 8, 4, 0), ForeColor = Star.Muted }, serverBox,
                 Btn("Salvar", (s, e) => SaveServer()));
-            autostart.Text = "Abrir o KiwiRemote quando o Windows iniciar"; autostart.AutoSize = true;
+            autostart.Text = "Abrir o KiwiRemote quando o Windows iniciar"; autostart.AutoSize = true; autostart.ForeColor = Star.Text;
             autostart.Checked = AutostartOn();
             autostart.CheckedChanged += (s, e) => SetAutostart(autostart.Checked);
             var autoRow = Row(autostart);
-            Fill(setCard, setTitle, nameRow, serverRow, autoRow);
+            var ver = Small("Versão " + Application.ProductVersion);
+            Fill(setCard, setTitle, nameRow, serverRow, autoRow, ver);
             col.Controls.Add(setCard);
 
             FitWidth(col);
@@ -125,7 +152,7 @@ namespace KiwiRemote
             tray.DoubleClick += (s, e) => ShowMain();
 
             bubble.OpenRequested += ShowMain;
-            bubble.StopRequested += () => { Remote.StopAll(); Toast("KiwiRemote parado. A IA não controla mais este PC."); };
+            bubble.StopRequested += () => { Remote.StopAll(); Toast("KiwiRemote parado. Ninguém controla mais este PC."); };
             Remote.Changed += () => { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)RefreshUi); };
 
             nameBox.Text = Config.Current.Name;
@@ -141,7 +168,7 @@ namespace KiwiRemote
 
         static TableLayoutPanel Card()
         {
-            var p = new TableLayoutPanel { BackColor = Color.White, Padding = new Padding(14), Margin = new Padding(0, 0, 0, 12), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1 };
+            var p = new RoundCard { BackColor = Star.Card, ForeColor = Star.Text, Padding = new Padding(16), Margin = new Padding(0, 0, 0, 12), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1 };
             p.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             return p;
         }
@@ -154,12 +181,22 @@ namespace KiwiRemote
                 card.Controls.Add(c);
             }
         }
-        static Label Bold(string t) => new Label { Text = t, Font = new Font("Segoe UI", 11f, FontStyle.Bold), Margin = new Padding(0, 0, 0, 6) };
-        static Label Small(string t) => new Label { Text = t, ForeColor = Star.Muted, Margin = new Padding(0, 8, 0, 0) };
-        static Button Btn(string t, EventHandler click)
+        static Label Bold(string t) => new Label { Text = t, Font = new Font("Segoe UI", 11.5f, FontStyle.Bold), ForeColor = Star.Text, Margin = new Padding(0, 0, 0, 8) };
+        static Label Small(string t) => new Label { Text = t, ForeColor = Star.Muted, Margin = new Padding(0, 10, 0, 0) };
+        static void Style(Button b, bool primary)
         {
-            var b = new Button { Text = t, AutoSize = true, Margin = new Padding(0, 4, 6, 0), BackColor = Color.FromArgb(0xF3, 0xF3, 0xF6), FlatStyle = FlatStyle.Flat };
-            b.FlatAppearance.BorderColor = Color.FromArgb(0xD8, 0xD8, 0xE0);
+            b.AutoSize = true; b.FlatStyle = FlatStyle.Flat; b.Cursor = Cursors.Hand;
+            b.Margin = new Padding(0, 6, 8, 0); b.Padding = new Padding(8, 2, 8, 2);
+            b.BackColor = primary ? Star.Yellow : Star.Card2;
+            b.ForeColor = primary ? Star.Ink : Star.Text;
+            b.FlatAppearance.BorderColor = primary ? Star.Yellow : Star.Line;
+            b.FlatAppearance.MouseOverBackColor = primary ? Star.Light : Star.Line;
+            if (primary) b.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+        }
+        static Button Btn(string t, EventHandler click, bool primary = false)
+        {
+            var b = new Button { Text = t };
+            Style(b, primary);
             b.Click += click;
             return b;
         }
@@ -168,6 +205,53 @@ namespace KiwiRemote
             var r = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = new Padding(0) };
             r.Controls.AddRange(cs);
             return r;
+        }
+
+        /// <summary>Etiqueta "Fulano está controlando" com a cor de quem controla.</summary>
+        static void PaintPill(Graphics g, Rectangle area, Controller who)
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            g.Clear(Star.Card);
+            var text = who.Banner;
+            using (var f = new Font("Segoe UI Semibold", 10f, FontStyle.Bold))
+            {
+                var ts = g.MeasureString(text, f);
+                var r = new RectangleF(0, 1, Math.Min(area.Width - 2, ts.Width + 40), area.Height - 3);
+                using (var path = Star.RoundRect(r, r.Height / 2))
+                {
+                    using (var b = new SolidBrush(Color.FromArgb(46, who.Color))) g.FillPath(b, path);
+                    using (var p = new Pen(who.Color, 1.5f)) g.DrawPath(p, path);
+                }
+                using (var b = new SolidBrush(who.Color)) g.FillEllipse(b, r.X + 12, r.Y + r.Height / 2 - 5, 10, 10);
+                using (var b = new SolidBrush(Star.Text)) g.DrawString(text, f, b, r.X + 28, r.Y + (r.Height - ts.Height) / 2);
+            }
+        }
+
+        void DrawLink(object sender, DrawItemEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            bool sel = (e.State & DrawItemState.Selected) != 0;
+            using (var b = new SolidBrush(sel ? Star.Line : Star.Card2)) g.FillRectangle(b, e.Bounds);
+            if (e.Index < 0 || e.Index >= links.Items.Count) return;
+            var it = links.Items[e.Index];
+            if (!(it is LinkItem li))
+            {
+                TextRenderer.DrawText(g, it.ToString(), Font, new Rectangle(e.Bounds.X + 12, e.Bounds.Y, e.Bounds.Width - 12, e.Bounds.Height), Star.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+                return;
+            }
+            var l = li.L;
+            bool phone = l.Platform == "android";
+            var ic = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 10, 24, 24);
+            using (var b = new SolidBrush(Star.Bg)) g.FillEllipse(b, ic);
+            using (var f = new Font("Segoe UI Symbol", 10f))
+                TextRenderer.DrawText(g, phone ? "📱" : "💻", f, ic, Star.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            using (var f = new Font("Segoe UI Semibold", 10.5f, FontStyle.Bold))
+                TextRenderer.DrawText(g, l.Name, f, new Point(e.Bounds.X + 44, e.Bounds.Y + 4), Star.Text);
+            var how = (l.Direct ? "Conectado por endereço" : "Vinculado por código") + " · " + (phone ? "celular" : l.Platform == "windows" ? "PC" : "aparelho");
+            using (var f = new Font("Segoe UI", 9f))
+                TextRenderer.DrawText(g, how, f, new Point(e.Bounds.X + 44, e.Bounds.Y + 23), l.Direct ? Color.FromArgb(0x7F, 0xB2, 0xFF) : Star.Muted);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -238,34 +322,46 @@ namespace KiwiRemote
         public void RefreshUi()
         {
             var c = Config.Current;
+            var who = Remote.Who;
             if (Remote.Running)
             {
                 bigButton.Text = "PARAR TUDO";
                 bigButton.BackColor = Star.Red;
                 trayToggle.Text = "PARAR TUDO";
-                if (Remote.Acting) { status.Text = "● A IA está controlando este PC agora."; status.ForeColor = Star.Orange; }
-                else if (Remote.Online) { status.Text = "● Ligado e conectado. A IA pode controlar este PC."; status.ForeColor = Star.Green; }
-                else { status.Text = "● Ligado, tentando conectar" + (Remote.LastError.Length > 0 ? ": " + Remote.LastError : "..."); status.ForeColor = Star.Muted; }
-                if (!bubble.Visible) { bubble.Place(); bubble.Show(); }
-                bubble.SetActing(Remote.Acting);
+                if (Remote.Acting)
+                {
+                    stateTitle.Text = who.IsPerson ? "Alguém está controlando agora" : "A IA está controlando agora";
+                    stateDot.ForeColor = who.Color;
+                    status.Text = "Os comandos aparecem na tela com o cursor colorido.";
+                }
+                else if (Remote.Online) { stateTitle.Text = "Ligado e conectado"; stateDot.ForeColor = Star.Green; status.Text = "A IA (ou seu outro aparelho) pode controlar este PC."; }
+                else { stateTitle.Text = "Ligado, conectando…"; stateDot.ForeColor = Star.Yellow; status.Text = Remote.LastError.Length > 0 ? Remote.LastError : "Procurando a ponte na internet."; }
+                whoPill.Visible = Remote.Acting;
+                if (!bubble.Visible) bubble.Place();
+                bubble.SetActing(Remote.Acting, who.Color);
             }
             else
             {
                 bigButton.Text = "Ligar o controle remoto";
-                bigButton.BackColor = Star.Green;
+                bigButton.BackColor = Color.FromArgb(0x23, 0x9B, 0x5A);
                 trayToggle.Text = "Ligar o controle remoto";
-                status.Text = "Desligado. Nada acontece no PC até você ligar.";
-                status.ForeColor = Star.Muted;
+                stateTitle.Text = "Desligado";
+                stateDot.ForeColor = Star.Muted;
+                status.Text = "Nada acontece no PC até você ligar.";
+                whoPill.Visible = false;
                 if (bubble.Visible) bubble.Hide();
+                Overlay.StopAll();
             }
-            tray.Text = Remote.Running ? (Remote.Acting ? "KiwiRemote: a IA está agindo" : "KiwiRemote: ligado") : "KiwiRemote: desligado";
+            stateDot.Invalidate(); whoPill.Invalidate();
+            var tip = Remote.Running ? (Remote.Acting ? "KiwiRemote: " + who.Banner : "KiwiRemote: ligado") : "KiwiRemote: desligado";
+            tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
             var url = c.McpUrl;
             address.Text = reveal ? url : c.Server + "/mcp/" + new string('•', 16);
             showBtn.Text = reveal ? "Esconder" : "Mostrar";
             var sel = links.SelectedIndex;
             links.Items.Clear();
             foreach (var l in c.LinksCopy()) links.Items.Add(new LinkItem(l));
-            if (links.Items.Count == 0) links.Items.Add("(nenhum ainda)");
+            if (links.Items.Count == 0) links.Items.Add("Nenhum ainda. Use um código ou cole um endereço.");
             else if (sel >= 0 && sel < links.Items.Count) links.SelectedIndex = sel;
         }
 
@@ -286,7 +382,7 @@ namespace KiwiRemote
         void ControlSelected()
         {
             var l = Selected();
-            if (l == null) { MessageBox.Show(this, "Vincule um aparelho primeiro (Mostrar código / Digitar código) e selecione na lista.", "KiwiRemote"); return; }
+            if (l == null) { MessageBox.Show(this, "Vincule um aparelho (por código ou colando o endereço) e selecione na lista.", "KiwiRemote"); return; }
             new ViewerForm(l).Show();
         }
 
@@ -294,7 +390,8 @@ namespace KiwiRemote
         {
             var l = Selected();
             if (l == null) return;
-            if (MessageBox.Show(this, $"Desvincular {l.Name}? Para vincular de novo será preciso outro código.", "KiwiRemote", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            var q = l.Direct ? $"Remover {l.Name} da lista? Para conectar de novo será preciso colar o endereço outra vez." : $"Desvincular {l.Name}? Para vincular de novo será preciso outro código.";
+            if (MessageBox.Show(this, q, "KiwiRemote", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             Config.Current.RemoveLink(l.Token);
             Remote.Poke();
             RefreshUi();
@@ -302,7 +399,7 @@ namespace KiwiRemote
 
         void Regenerate()
         {
-            if (MessageBox.Show(this, "Gerar um endereço MCP novo? O endereço atual para de funcionar na hora (as IAs que o usam perdem o acesso) e os vínculos com outros aparelhos são desfeitos.",
+            if (MessageBox.Show(this, "Gerar um endereço MCP novo? O endereço atual para de funcionar na hora (as IAs e aparelhos que o usam perdem o acesso) e os vínculos por código são desfeitos.",
                     "KiwiRemote", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             var c = Config.Current;
             var old = c.Token;
@@ -350,6 +447,43 @@ namespace KiwiRemote
                 });
         }
 
+        void ConnectAddress()
+        {
+            string pre = "";
+            try { var clip = Clipboard.GetText(); string s0, t0; if (Config.ParseMcpUrl(clip, out s0, out t0)) pre = clip.Trim(); } catch { }
+            var raw = Prompt.Ask(this, "Conectar por endereço",
+                "Cole o endereço MCP do outro aparelho (KiwiRemote > Endereço MCP > Copiar).\n" +
+                "Só use o endereço de um aparelho seu, ou de alguém que deixou. Lá vai aparecer \"" + Config.Current.Name + " está controlando seu dispositivo\".",
+                false, pre);
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            string server, token;
+            if (!Config.ParseMcpUrl(raw, out server, out token)) { MessageBox.Show(this, "Endereço inválido. Ele começa com https:// e termina em /mcp/ e um código longo.", "KiwiRemote"); return; }
+            var c = Config.Current;
+            if (token == c.Token) { MessageBox.Show(this, "Esse é o endereço deste próprio PC.", "KiwiRemote"); return; }
+            RunAsync(() =>
+            {
+                var r = Mcp.Call(server, token, "list_devices", new Dictionary<string, object>());
+                if (r.ContainsKey("error")) return r;
+                string name = "Aparelho", platform = "";
+                var sc = Json.Obj(r.ContainsKey("structuredContent") ? r["structuredContent"] : null);
+                var self = Json.Arr(sc.ContainsKey("devices") ? sc["devices"] : null).Select(Json.Obj).FirstOrDefault(d => Json.Bool(d, "self"));
+                if (self != null) { name = Json.Str(self, "name", name); platform = Json.Str(self, "platform"); }
+                else
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(Mcp.TextOf(r), @"- (.+?) \(id \w+, (\w+)");
+                    if (m.Success) { name = m.Groups[1].Value; platform = m.Groups[2].Value; }
+                }
+                if (platform == "desconhecido") platform = "";
+                return new Dictionary<string, object> { { "name", name }, { "platform", platform } };
+            }, res =>
+            {
+                if (res.ContainsKey("error")) { MessageBox.Show(this, "Não consegui conectar: " + Json.Str(res, "error"), "KiwiRemote"); return; }
+                c.AddLink(token, Json.Str(res, "name"), Json.Str(res, "platform"), server, true);
+                RefreshUi();
+                MessageBox.Show(this, $"Pronto: {Json.Str(res, "name")} está na lista. Selecione e clique em Controlar.", "KiwiRemote");
+            });
+        }
+
         void RunAsync(Func<Dictionary<string, object>> work, Action<Dictionary<string, object>> done)
         {
             UseWaitCursor = true;
@@ -387,17 +521,40 @@ namespace KiwiRemote
 
     internal static class Prompt
     {
-        public static string Ask(IWin32Window owner, string title, string text)
+        public static string Ask(IWin32Window owner, string title, string text, bool code = true, string initial = "")
         {
-            using (var f = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(380, 140), Font = new Font("Segoe UI", 10f), AutoScaleDimensions = new SizeF(96f, 96f), AutoScaleMode = AutoScaleMode.Dpi })
+            using (var f = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(440, code ? 150 : 190), Font = new Font("Segoe UI", 10f), BackColor = Star.Card, ForeColor = Star.Text, AutoScaleDimensions = new SizeF(96f, 96f), AutoScaleMode = AutoScaleMode.Dpi })
             {
-                var l = new Label { Text = text, Location = new Point(12, 12), Size = new Size(356, 40) };
-                var t = new TextBox { Location = new Point(12, 56), Width = 356, Font = new Font("Consolas", 14f), CharacterCasing = CharacterCasing.Upper };
-                var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Location = new Point(212, 100), Width = 75 };
-                var cancel = new Button { Text = "Cancelar", DialogResult = DialogResult.Cancel, Location = new Point(293, 100), Width = 75 };
+                Native.UseDarkTitleBar(f);
+                int th = code ? 40 : 80;
+                var l = new Label { Text = text, Location = new Point(14, 12), Size = new Size(412, th) };
+                var t = new TextBox { Location = new Point(14, 16 + th), Width = 412, Font = code ? new Font("Consolas", 14f) : new Font("Consolas", 10f), BackColor = Star.Card2, ForeColor = Star.Text, BorderStyle = BorderStyle.FixedSingle, Text = initial ?? "" };
+                if (code) t.CharacterCasing = CharacterCasing.Upper;
+                int by = 16 + th + (code ? 46 : 38);
+                var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Location = new Point(258, by), Width = 80, FlatStyle = FlatStyle.Flat, BackColor = Star.Yellow, ForeColor = Star.Ink };
+                ok.FlatAppearance.BorderColor = Star.Yellow;
+                var cancel = new Button { Text = "Cancelar", DialogResult = DialogResult.Cancel, Location = new Point(346, by), Width = 80, FlatStyle = FlatStyle.Flat, BackColor = Star.Card2, ForeColor = Star.Text };
+                cancel.FlatAppearance.BorderColor = Star.Line;
                 f.Controls.AddRange(new Control[] { l, t, ok, cancel });
                 f.AcceptButton = ok; f.CancelButton = cancel;
                 return f.ShowDialog(owner) == DialogResult.OK ? t.Text.Trim() : null;
+            }
+        }
+    }
+
+    /// <summary>Cartão escuro com cantos arredondados.</summary>
+    internal class RoundCard : TableLayoutPanel
+    {
+        public RoundCard() { DoubleBuffered = true; ResizeRedraw = true; }
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.Clear(Parent?.BackColor ?? Star.Bg);
+            using (var path = Star.RoundRect(new RectangleF(0, 0, Width - 1, Height - 1), 14))
+            {
+                using (var b = new SolidBrush(BackColor)) g.FillPath(b, path);
+                using (var p = new Pen(Star.Line)) g.DrawPath(p, path);
             }
         }
     }
@@ -406,12 +563,13 @@ namespace KiwiRemote
     {
         public static void Show(IWin32Window owner, string code)
         {
-            using (var f = new Form { Text = "Código para vincular", FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(380, 200), Font = new Font("Segoe UI", 10f), BackColor = Color.White, AutoScaleDimensions = new SizeF(96f, 96f), AutoScaleMode = AutoScaleMode.Dpi })
+            using (var f = new Form { Text = "Código para vincular", FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(380, 200), Font = new Font("Segoe UI", 10f), BackColor = Star.Card, ForeColor = Star.Text, AutoScaleDimensions = new SizeF(96f, 96f), AutoScaleMode = AutoScaleMode.Dpi })
             {
                 var l = new Label { Text = "No outro aparelho, abra o KiwiRemote, toque em \"Digitar código\" e digite:", Location = new Point(12, 12), Size = new Size(356, 40) };
-                var c = new Label { Text = code, Font = new Font("Consolas", 28f, FontStyle.Bold), Location = new Point(12, 56), Size = new Size(356, 56), TextAlign = ContentAlignment.MiddleCenter };
+                Native.UseDarkTitleBar(f);
+                var c = new Label { Text = code, ForeColor = Star.Yellow, Font = new Font("Consolas", 28f, FontStyle.Bold), Location = new Point(12, 56), Size = new Size(356, 56), TextAlign = ContentAlignment.MiddleCenter };
                 var h = new Label { Text = "Vale por 10 minutos e só uma vez. Deixe este PC ligado no KiwiRemote até o vínculo aparecer na lista.", ForeColor = Star.Muted, Location = new Point(12, 116), Size = new Size(356, 40) };
-                var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Location = new Point(293, 162), Width = 75 };
+                var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Location = new Point(293, 162), Width = 75, FlatStyle = FlatStyle.Flat, BackColor = Star.Yellow, ForeColor = Star.Ink };
                 f.Controls.AddRange(new Control[] { l, c, h, ok });
                 f.AcceptButton = ok;
                 f.ShowDialog(owner);

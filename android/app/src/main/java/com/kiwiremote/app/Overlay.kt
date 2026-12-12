@@ -25,11 +25,12 @@ data class Controller(val kind: String, val name: String, val color: Int) {
     val isPerson get() = kind == "person"
     /** Texto do aviso no topo da tela. */
     val banner: String get() = when {
+        name.isBlank() && isPerson -> "Uma pessoa está controlando seu dispositivo"
         name.isBlank() -> "A IA está controlando seu dispositivo"
         else -> "$name está controlando seu dispositivo"
     }
     /** Etiqueta curta ao lado do cursor. */
-    val tag: String get() = name.ifBlank { "IA" }
+    val tag: String get() = name.ifBlank { if (isPerson) "Pessoa" else "IA" }
 
     companion object {
         val DEFAULT = Controller("ai", "", Star.YELLOW)

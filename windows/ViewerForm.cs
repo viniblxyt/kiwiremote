@@ -19,6 +19,15 @@ namespace KiwiRemote
         volatile bool closed;
         Size imgSize;
         Point downAt; DateTime downTime; MouseButtons downButton;
+        bool rightMode;
+
+        static Button Chip(string t)
+        {
+            var b = new Button { Text = t, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Star.Card2, ForeColor = Star.Text, Cursor = Cursors.Hand, Margin = new Padding(3) };
+            b.FlatAppearance.BorderColor = Star.Line;
+            b.FlatAppearance.MouseOverBackColor = Star.Line;
+            return b;
+        }
 
         public ViewerForm(Link l)
         {
@@ -28,13 +37,15 @@ namespace KiwiRemote
             Font = new Font("Segoe UI", 10f);
             AutoScaleDimensions = new SizeF(96f, 96f);
             AutoScaleMode = AutoScaleMode.Dpi;
-            BackColor = Star.Dark;
+            BackColor = Star.Bg;
+            ForeColor = Star.Text;
+            Native.UseDarkTitleBar(this);
             ClientSize = l.Platform == "android" ? new Size(420, 860) : new Size(1100, 720);
             StartPosition = FormStartPosition.CenterScreen;
 
             screen.Dock = DockStyle.Fill;
             screen.SizeMode = PictureBoxSizeMode.Zoom;
-            screen.BackColor = Color.Black;
+            screen.BackColor = Star.Ink;
             screen.Cursor = Cursors.Hand;
             screen.MouseDown += (s, e) => { downAt = e.Location; downTime = DateTime.Now; downButton = e.Button; };
             screen.MouseUp += OnUp;
@@ -52,27 +63,36 @@ namespace KiwiRemote
             foreach (var k in keys)
             {
                 var parts = k.Split(':');
-                var b = new Button { Text = parts[0], AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White };
+                var b = Chip(parts[0]);
                 var key = parts[1];
                 b.Click += (s, e) => Send("press_key", new Dictionary<string, object> { { "key", key } });
                 bar.Controls.Add(b);
             }
-            input.Width = 220;
+            if (l.Platform != "android")
+            {
+                var rightBtn = Chip("Clique direito: não");
+                rightBtn.Click += (s, e) => { rightMode = !rightMode; rightBtn.Text = rightMode ? "Clique direito: SIM" : "Clique direito: não"; rightBtn.BackColor = rightMode ? Star.Yellow : Star.Card2; rightBtn.ForeColor = rightMode ? Star.Ink : Star.Text; };
+                bar.Controls.Add(rightBtn);
+            }
+            input.Width = 220; input.BackColor = Star.Card2; input.ForeColor = Star.Text; input.BorderStyle = BorderStyle.FixedSingle; input.Margin = new Padding(3, 6, 3, 3);
             input.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; SendText(true); }
             };
-            var send = new Button { Text = "Digitar", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White };
+            var send = Chip("Digitar");
             send.Click += (s, e) => SendText(false);
             bar.Controls.Add(input); bar.Controls.Add(send);
 
-            info.Dock = DockStyle.Top; info.Height = 26; info.ForeColor = Color.White; info.BackColor = Star.Dark;
+            info.Dock = DockStyle.Top; info.Height = 30; info.ForeColor = Star.Text; info.BackColor = Star.Card;
             info.TextAlign = ContentAlignment.MiddleLeft; info.Padding = new Padding(8, 0, 0, 0);
             info.Text = "Conectando...";
+            var who = new Label { Dock = DockStyle.Top, Height = 24, ForeColor = Star.Muted, BackColor = Star.Card, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0),
+                Text = $"Lá aparece: \"{Config.Current.Name} está controlando seu dispositivo\"" };
 
             Controls.Add(screen);
             Controls.Add(bar);
             Controls.Add(info);
+            Controls.Add(who);
 
             var worker = new Thread(Work) { IsBackground = true, Name = "KiwiRemote-viewer" };
             worker.Start();
@@ -114,7 +134,7 @@ namespace KiwiRemote
             if (dist < 8)
             {
                 var args = new Dictionary<string, object> { { "x", a.Value.X }, { "y", a.Value.Y } };
-                if (downButton == MouseButtons.Right) { if (android) args["long_press"] = true; else args["button"] = "right"; }
+                if (downButton == MouseButtons.Right || (rightMode && !android)) { if (android) args["long_press"] = true; else args["button"] = "right"; }
                 else if (ms > 600 && android) args["long_press"] = true;
                 Send("tap", args);
             }
@@ -130,73 +150,56 @@ namespace KiwiRemote
 
         void Work()
         {
-            var server = Config.Current.Server;
+            var server = Config.Current.ServerOf(target);
             while (!closed)
             {
                 Tuple<string, Dictionary<string, object>> job;
                 if (queue.TryTake(out job, 1200))
                 {
+                    job.Item2["screenshot"] = true; // a resposta já traz a tela nova
                     var r = Call(server, job.Item1, job.Item2);
                     if (r.Item1 != null) Ui(() => info.Text = Short(r.Item1));
+                    if (r.Item2 != null && queue.Count == 0) { ShowImage(r.Item2); continue; }
                     Thread.Sleep(250);
                 }
                 if (closed) break;
                 if (queue.Count > 0) continue;
                 var shot = Call(server, "screenshot", new Dictionary<string, object>());
-                if (shot.Item2 != null)
-                {
-                    try
-                    {
-                        var bytes = Convert.FromBase64String(shot.Item2);
-                        var bmp = new Bitmap(new MemoryStream(bytes));
-                        Ui(() =>
-                        {
-                            var old = screen.Image;
-                            imgSize = bmp.Size;
-                            screen.Image = bmp;
-                            old?.Dispose();
-                            if (info.Text == "Conectando...") info.Text = $"{target.Name}: clique para tocar, arraste para deslizar, botão direito para segurar.";
-                        });
-                    }
-                    catch { }
-                }
+                if (shot.Item2 != null) ShowImage(shot.Item2);
                 else if (shot.Item1 != null) { Ui(() => info.Text = Short(shot.Item1)); Thread.Sleep(3000); }
             }
         }
 
-        static string Short(string s) { s = s.Replace("\n", " "); return s.Length > 160 ? s.Substring(0, 160) + "…" : s; }
-
-        /// <summary>Chama a ferramenta no endereço do outro aparelho. Devolve (texto, imagem base64).</summary>
-        Tuple<string, string> Call(string server, string tool, Dictionary<string, object> args)
+        void ShowImage(string b64)
         {
             try
             {
-                var req = new Dictionary<string, object>
+                var bytes = Convert.FromBase64String(b64);
+                var bmp = new Bitmap(new MemoryStream(bytes));
+                Ui(() =>
                 {
-                    { "jsonrpc", "2.0" }, { "id", Environment.TickCount }, { "method", "tools/call" },
-                    { "params", new Dictionary<string, object> { { "name", tool }, { "arguments", args } } },
-                };
-                var res = Http.Post(server + "/mcp/" + target.Token, req, null, 60000);
-                if (res.ContainsKey("error"))
-                {
-                    var err = res["error"] as Dictionary<string, object>;
-                    return Tuple.Create(err != null ? Json.Str(err, "message") : Json.Str(res, "error"), (string)null);
-                }
-                var result = Json.Obj(res.ContainsKey("result") ? res["result"] : null);
-                string text = null, image = null;
-                foreach (var o in Json.Arr(result.ContainsKey("content") ? result["content"] : null))
-                {
-                    var c = Json.Obj(o);
-                    var type = Json.Str(c, "type");
-                    if (type == "text") text = (text == null ? "" : text + " ") + Json.Str(c, "text");
-                    else if (type == "image") image = Json.Str(c, "data");
-                }
-                return Tuple.Create(text, image);
+                    var old = screen.Image;
+                    imgSize = bmp.Size;
+                    screen.Image = bmp;
+                    old?.Dispose();
+                    if (info.Text == "Conectando...")
+                        info.Text = target.Platform == "android"
+                            ? $"{target.Name}: clique para tocar, arraste para deslizar, botão direito para segurar."
+                            : $"{target.Name}: clique, arraste, role a roda do mouse; botão direito faz clique direito.";
+                });
             }
-            catch (Exception e)
-            {
-                return Tuple.Create("Sem conexão: " + e.Message, (string)null);
-            }
+            catch { }
+        }
+
+        static string Short(string s) { s = s.Replace("\n", " "); return s.Length > 160 ? s.Substring(0, 160) + "…" : s; }
+
+        /// <summary>Chama a ferramenta no endereço do outro aparelho, dizendo quem está controlando. Devolve (texto, imagem base64).</summary>
+        Tuple<string, string> Call(string server, string tool, Dictionary<string, object> args)
+        {
+            args["_by"] = new Dictionary<string, object> { { "name", Config.Current.Name } };
+            var r = Mcp.Call(server, target.Token, tool, args);
+            if (r.ContainsKey("error")) return Tuple.Create(Json.Str(r, "error"), (string)null);
+            return Tuple.Create(Mcp.TextOf(r), Mcp.ImageOf(r));
         }
 
         void Ui(Action a)
@@ -210,6 +213,57 @@ namespace KiwiRemote
             closed = true;
             queue.CompleteAdding();
             base.OnFormClosed(e);
+        }
+    }
+
+    /// <summary>Chamadas MCP (JSON-RPC) para o endereço de outro aparelho.</summary>
+    internal static class Mcp
+    {
+        /// <summary>Devolve o "result" da chamada, ou um objeto com "error".</summary>
+        public static Dictionary<string, object> Call(string server, string token, string tool, Dictionary<string, object> args)
+        {
+            try
+            {
+                var req = new Dictionary<string, object>
+                {
+                    { "jsonrpc", "2.0" }, { "id", Environment.TickCount }, { "method", "tools/call" },
+                    { "params", new Dictionary<string, object> { { "name", tool }, { "arguments", args } } },
+                };
+                var res = Http.Post(server + "/mcp/" + token, req, null, 60000);
+                if (res.ContainsKey("error"))
+                {
+                    var err = res["error"] as Dictionary<string, object>;
+                    return new Dictionary<string, object> { { "error", err != null ? Json.Str(err, "message") : Json.Str(res, "error") } };
+                }
+                var result = Json.Obj(res.ContainsKey("result") ? res["result"] : null);
+                if (Json.Bool(result, "isError")) return new Dictionary<string, object> { { "error", TextOf(result) } };
+                return result;
+            }
+            catch (Exception e)
+            {
+                return new Dictionary<string, object> { { "error", "sem conexão (" + e.Message + ")" } };
+            }
+        }
+
+        public static string TextOf(Dictionary<string, object> result)
+        {
+            string text = null;
+            foreach (var o in Json.Arr(result.ContainsKey("content") ? result["content"] : null))
+            {
+                var c = Json.Obj(o);
+                if (Json.Str(c, "type") == "text") text = (text == null ? "" : text + " ") + Json.Str(c, "text");
+            }
+            return text;
+        }
+
+        public static string ImageOf(Dictionary<string, object> result)
+        {
+            foreach (var o in Json.Arr(result.ContainsKey("content") ? result["content"] : null))
+            {
+                var c = Json.Obj(o);
+                if (Json.Str(c, "type") == "image") return Json.Str(c, "data");
+            }
+            return null;
         }
     }
 }

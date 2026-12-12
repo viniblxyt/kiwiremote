@@ -95,6 +95,10 @@ namespace KiwiRemote
         public string Token { get; set; }
         public string Name { get; set; }
         public string Platform { get; set; }
+        /// <summary>Ponte do outro aparelho, quando não é a mesma deste PC.</summary>
+        public string Server { get; set; }
+        /// <summary>true: conectado colando o endereço MCP do outro aparelho (só este PC usa, a IA daqui não ganha acesso).</summary>
+        public bool Direct { get; set; }
         [ScriptIgnore] public string Channel => Config.ChannelOf(Token ?? "");
     }
 
@@ -162,17 +166,43 @@ namespace KiwiRemote
 
         public List<Link> LinksCopy() { lock (Gate) return Links.ToList(); }
 
-        public void AddLink(string token, string name, string platform)
+        public void AddLink(string token, string name, string platform, string server = "", bool direct = false)
         {
             if (!ValidToken(token) || token == Token) return;
+            server = (server ?? "").Trim().TrimEnd('/');
+            if (server.Equals(Server, StringComparison.OrdinalIgnoreCase)) server = "";
             lock (Gate)
             {
                 var old = Links.FirstOrDefault(l => l.Token == token);
-                if (old != null) { old.Name = name; old.Platform = platform; }
-                else Links.Add(new Link { Token = token, Name = string.IsNullOrWhiteSpace(name) ? "aparelho" : name, Platform = platform });
-                if (Links.Count > 8) Links.RemoveAt(0);
+                if (old != null)
+                {
+                    old.Name = string.IsNullOrWhiteSpace(name) ? old.Name : name; old.Platform = platform;
+                    if (direct) { old.Direct = true; old.Server = server; }
+                }
+                else Links.Add(new Link { Token = token, Name = string.IsNullOrWhiteSpace(name) ? "aparelho" : name, Platform = platform, Server = server, Direct = direct });
+                if (Links.Count > 12) Links.RemoveAt(0);
             }
             Save();
+        }
+
+        /// <summary>Ponte onde o aparelho vinculado está.</summary>
+        public string ServerOf(Link l) => string.IsNullOrEmpty(l?.Server) ? Server : l.Server;
+
+        /// <summary>Vínculos que valem para a IA deste PC (os por código). Os por endereço ficam só neste PC.</summary>
+        public List<Link> SharedLinks() { lock (Gate) return Links.Where(l => !l.Direct).ToList(); }
+
+        static readonly System.Text.RegularExpressions.Regex McpRx =
+            new System.Text.RegularExpressions.Regex(@"^(https://[^\s/]+(?:/[^\s]*?)?)/mcp/([A-Za-z0-9_-]{20,128})/?$");
+
+        /// <summary>Lê um endereço MCP do KiwiRemote (https://.../mcp/CODIGO).</summary>
+        public static bool ParseMcpUrl(string raw, out string server, out string token)
+        {
+            server = token = null;
+            var m = McpRx.Match((raw ?? "").Trim());
+            if (!m.Success) return false;
+            server = m.Groups[1].Value.TrimEnd('/');
+            token = m.Groups[2].Value;
+            return ValidToken(token);
         }
 
         public void RemoveLink(string token)
@@ -181,9 +211,10 @@ namespace KiwiRemote
             Save();
         }
 
+        /// <summary>Tira os vínculos por código (ao gerar um endereço novo). Os conectados por endereço continuam.</summary>
         public void ClearLinks()
         {
-            lock (Gate) Links.Clear();
+            lock (Gate) Links.RemoveAll(l => !l.Direct);
             Save();
         }
 

@@ -12,6 +12,8 @@ namespace KiwiRemote
         public static volatile bool Acting;
         public static volatile bool Online;
         public static volatile string LastError = "";
+        /// <summary>Quem mandou o último comando (IA ou pessoa), com nome e cor.</summary>
+        public static volatile Controller Who = Controller.Default;
         public static event Action Changed;
 
         static Thread thread;
@@ -39,6 +41,7 @@ namespace KiwiRemote
             c.Enabled = false; c.Save();
             Interlocked.Increment(ref generation);
             Running = false; Acting = false; Online = false;
+            Overlay.StopAll();
             wake.Set();
             var server = c.Server; var token = c.Token;
             ThreadPool.QueueUserWorkItem(_ => { try { Http.Post(server + "/app/off", new Dictionary<string, object>(), token, 10000); } catch { } });
@@ -69,7 +72,7 @@ namespace KiwiRemote
                 var hb = new Dictionary<string, object>
                 {
                     { "name", c.Name }, { "platform", "windows" }, { "w", img.Width }, { "h", img.Height },
-                    { "links", c.LinksCopy().Select(l => l.Channel).ToArray() }, { "acting", Acting },
+                    { "links", c.SharedLinks().Select(l => l.Channel).ToArray() }, { "acting", Acting },
                 };
                 var body = new Dictionary<string, object> { { "hb", hb } };
                 if (results.Count > 0) body["results"] = results.ToArray();
@@ -115,7 +118,12 @@ namespace KiwiRemote
                         var cmd = Json.Obj(o);
                         var id = Json.Str(cmd, "id");
                         if (id.Length == 0) continue;
-                        var r = Device.Run(Json.Str(cmd, "tool"), Json.Obj(cmd.ContainsKey("args") ? cmd["args"] : null));
+                        var who = Controller.From(cmd.ContainsKey("by") ? cmd["by"] : null);
+                        if (!who.Equals(Who)) { Who = who; Notify(); }
+                        Overlay.Begin(who);
+                        Dictionary<string, object> r;
+                        try { r = Device.Run(Json.Str(cmd, "tool"), Json.Obj(cmd.ContainsKey("args") ? cmd["args"] : null)); }
+                        finally { Overlay.End(); }
                         results.Add(new Dictionary<string, object> { { "id", id }, { "result", r } });
                     }
                     lastCmd = Now; fastUntil = Now + 90000;

@@ -42,10 +42,61 @@ namespace KiwiRemote
             return Rectangle.FromLTRB(l, t, rr, b);
         }
 
+        static Rectangle ScreenToImg(Rectangle w) => ToImg(new RECT { Left = w.Left, Top = w.Top, Right = w.Right, Bottom = w.Bottom });
+        public static Point ScreenToImgPoint(Point p) { var r = ScreenToImg(new Rectangle(p, new Size(1, 1))); return r.Location; }
+
         static Dictionary<string, object> Ok(string text) => new Dictionary<string, object> { { "ok", true }, { "text", text } };
         static Dictionary<string, object> Fail(string text) => new Dictionary<string, object> { { "ok", false }, { "text", text } };
 
+        static readonly HashSet<string> BatchTools = new HashSet<string>
+            { "tap", "swipe", "scroll", "type_text", "press_key", "open_app", "open_url", "wait", "wait_for", "mouse_move", "clipboard_set" };
+
+        /// <summary>Executa uma ferramenta. Cuida do "batch" e da opção screenshot: true.</summary>
         public static Dictionary<string, object> Run(string tool, Dictionary<string, object> a)
+        {
+            Dictionary<string, object> r;
+            if (tool == "batch") r = Batch(a);
+            else r = Step(tool, a);
+            if (Json.Bool(a, "screenshot") && tool != "screenshot") r = WithShot(r);
+            return r;
+        }
+
+        static Dictionary<string, object> WithShot(Dictionary<string, object> r)
+        {
+            try
+            {
+                Thread.Sleep(450);
+                var shot = Screenshot();
+                r["text"] = Json.Str(r, "text") + "\n" + Json.Str(shot, "text");
+                r["image"] = shot["image"];
+            }
+            catch (Exception e) { r["text"] = Json.Str(r, "text") + "\n(Não consegui tirar o screenshot: " + e.Message + ")"; }
+            return r;
+        }
+
+        static Dictionary<string, object> Batch(Dictionary<string, object> a)
+        {
+            var steps = Json.Arr(a.ContainsKey("steps") ? a["steps"] : null);
+            if (steps.Length == 0) return Fail("Informe steps: uma lista de passos.");
+            if (steps.Length > 20) return Fail("No máximo 20 passos por batch.");
+            var sw = Stopwatch.StartNew();
+            var log = new List<string>();
+            for (int i = 0; i < steps.Length; i++)
+            {
+                var st = Json.Obj(steps[i]);
+                var t = Json.Str(st, "tool");
+                if (!BatchTools.Contains(t)) return Fail(string.Join("\n", log.Concat(new[] { $"Passo {i + 1}: \"{t}\" não pode ir num batch." })));
+                if (sw.ElapsedMilliseconds > 44000) return Fail(string.Join("\n", log.Concat(new[] { $"Parei antes do passo {i + 1}: o batch passou de 44 s." })));
+                var r = Step(t, st);
+                bool ok = r.ContainsKey("ok") && r["ok"] is bool b && b;
+                log.Add($"{i + 1}. {t}: {Json.Str(r, "text")}");
+                if (!ok) { var f = Fail(string.Join("\n", log) + $"\nParei no passo {i + 1}."); return f; }
+                if (i < steps.Length - 1) Thread.Sleep(120);
+            }
+            return Ok($"Fiz os {steps.Length} passos:\n" + string.Join("\n", log));
+        }
+
+        static Dictionary<string, object> Step(string tool, Dictionary<string, object> a)
         {
             try
             {
@@ -53,18 +104,31 @@ namespace KiwiRemote
                 {
                     case "screenshot": return Screenshot();
                     case "get_ui": return Windows();
+                    case "device_info": return Info();
                     case "tap": return Tap(a);
                     case "swipe": return Swipe(a);
                     case "scroll": return Scroll(a);
                     case "type_text": return TypeText(a);
                     case "press_key": return PressKey(Json.Str(a, "key"));
                     case "open_app": return OpenApp(Json.Str(a, "name"));
+                    case "open_url": return OpenUrl(Json.Str(a, "url"));
                     case "list_apps": return ListApps();
+                    case "wait_for": return WaitFor(a);
+                    case "clipboard_set": return ClipSet(Json.Str(a, "text"));
+                    case "clipboard_get": return ClipGet();
+                    case "wait":
+                        {
+                            double sec = Json.Num(a, "seconds", 1);
+                            if (double.IsNaN(sec)) sec = 1;
+                            sec = Math.Max(0.5, Math.Min(10, sec));
+                            Thread.Sleep((int)(sec * 1000));
+                            return Ok($"Esperei {sec:0.#} s.");
+                        }
                     case "mouse_move":
                         {
                             var p = XY(a, "x", "y");
                             if (p == null) return Fail("Informe x e y.");
-                            MoveTo(p.Value);
+                            Glide(p.Value);
                             return Ok($"Mouse em {Json.Num(a, "x"):0},{Json.Num(a, "y"):0}.");
                         }
                     default: return Fail("Ferramenta desconhecida no Windows: " + tool);
@@ -91,7 +155,7 @@ namespace KiwiRemote
             {
                 using (var g = Graphics.FromImage(full))
                 {
-                    g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size, CopyPixelOperation.SourceCopy);
+                    g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size, CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
                     DrawCursor(g, r);
                 }
                 using (var small = new Bitmap(img.Width, img.Height, PixelFormat.Format24bppRgb))
@@ -159,7 +223,8 @@ namespace KiwiRemote
             var img = ImageSize;
             return Ok($"Janelas abertas no PC (tela {img.Width}x{img.Height}, coordenadas do screenshot; só o monitor principal é visto):\n" +
                       (lines.Count == 0 ? "(nenhuma)" : string.Join("\n", lines)) +
-                      "\nPara trazer uma janela para frente, clique nela na barra de tarefas ou use alt+tab.");
+                      "\nPara trazer uma janela para frente, clique nela na barra de tarefas ou use alt+tab." +
+                      Uia.Describe(ScreenToImg));
         }
         static string Fmt(Rectangle b) => $"[{b.Left},{b.Top},{b.Right},{b.Bottom}]";
 
@@ -181,6 +246,24 @@ namespace KiwiRemote
             Send(Mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay));
         }
 
+        /// <summary>Leva o mouse até o ponto num movimento suave e mostra o cursor colorido de quem controla.</summary>
+        static void Glide(Point p)
+        {
+            var from = Cursor.Position;
+            double dist = Math.Sqrt(Math.Pow(p.X - from.X, 2) + Math.Pow(p.Y - from.Y, 2));
+            int steps = dist < 6 ? 1 : 14;
+            for (int i = 1; i <= steps; i++)
+            {
+                double t = (double)i / steps;
+                t = t < 0.5 ? 2 * t * t : 1 - Math.Pow(-2 * t + 2, 2) / 2;
+                var q = new Point((int)Math.Round(from.X + (p.X - from.X) * t), (int)Math.Round(from.Y + (p.Y - from.Y) * t));
+                MoveTo(q);
+                Overlay.PointAt(q);
+                if (steps > 1) Thread.Sleep(14);
+            }
+            Thread.Sleep(30);
+        }
+
         static void Button(string b, bool down)
         {
             uint f;
@@ -195,13 +278,23 @@ namespace KiwiRemote
 
         static Dictionary<string, object> Tap(Dictionary<string, object> a)
         {
+            Point? p;
+            string spot;
             if (Json.Has(a, "text") && !Json.Has(a, "x"))
-                return Fail("No Windows o toque por texto não existe: tire um screenshot e clique por x,y.");
-            var p = XY(a, "x", "y");
-            if (p == null) return Fail("Informe x e y (coordenadas do screenshot).");
+            {
+                var hit = Uia.Find(Json.Str(a, "text"));
+                if (hit == null) return Fail($"Não achei \"{Json.Str(a, "text")}\" na janela em foco. Tire um screenshot e clique por x,y.");
+                p = hit.Value.Center; spot = $"\"{hit.Value.Name}\"";
+            }
+            else
+            {
+                p = XY(a, "x", "y");
+                if (p == null) return Fail("Informe x e y (coordenadas do screenshot).");
+                spot = $"{Json.Num(a, "x"):0},{Json.Num(a, "y"):0}";
+            }
             var btn = Json.Str(a, "button", "left").ToLowerInvariant();
-            MoveTo(p.Value);
-            Thread.Sleep(40);
+            Glide(p.Value);
+            Overlay.Click(p.Value);
             if (Json.Bool(a, "long_press"))
             {
                 Button(btn, true); Thread.Sleep(800); Button(btn, false);
@@ -211,7 +304,7 @@ namespace KiwiRemote
                 int times = Json.Bool(a, "double") ? 2 : 1;
                 for (int i = 0; i < times; i++) { Button(btn, true); Thread.Sleep(30); Button(btn, false); Thread.Sleep(60); }
             }
-            return Ok($"Clique ({btn}{(Json.Bool(a, "double") ? ", duplo" : "")}) em {Json.Num(a, "x"):0},{Json.Num(a, "y"):0}.");
+            return Ok($"Clique ({btn}{(Json.Bool(a, "double") ? ", duplo" : "")}) em {spot}.");
         }
 
         static Dictionary<string, object> Swipe(Dictionary<string, object> a)
@@ -222,12 +315,14 @@ namespace KiwiRemote
             if (double.IsNaN(dur)) dur = 350;
             dur = Math.Max(50, Math.Min(5000, dur));
             int steps = Math.Max(5, (int)(dur / 15));
-            MoveTo(p1.Value); Thread.Sleep(40);
+            Glide(p1.Value);
             Button("left", true);
             for (int i = 1; i <= steps; i++)
             {
                 double t = (double)i / steps;
-                MoveTo(new Point((int)(p1.Value.X + (p2.Value.X - p1.Value.X) * t), (int)(p1.Value.Y + (p2.Value.Y - p1.Value.Y) * t)));
+                var q = new Point((int)(p1.Value.X + (p2.Value.X - p1.Value.X) * t), (int)(p1.Value.Y + (p2.Value.Y - p1.Value.Y) * t));
+                MoveTo(q);
+                Overlay.PointAt(q);
                 Thread.Sleep((int)(dur / steps));
             }
             Button("left", false);
@@ -242,7 +337,7 @@ namespace KiwiRemote
             int n = Math.Max(1, Math.Min(10, (int)amt));
             var img = ImageSize;
             var p = XY(a, "x", "y") ?? ToReal(img.Width / 2.0, img.Height / 2.0);
-            MoveTo(p); Thread.Sleep(40);
+            Glide(p);
             for (int i = 0; i < n; i++)
             {
                 switch (dir)
@@ -338,6 +433,7 @@ namespace KiwiRemote
         static Dictionary<string, object> TypeText(Dictionary<string, object> a)
         {
             var text = Json.Str(a, "text");
+            Overlay.PointAt(Cursor.Position);
             if (Json.Bool(a, "replace")) { PressKey("ctrl+a"); Thread.Sleep(50); }
             var batch = new List<INPUT>();
             Action flush = () => { if (batch.Count > 0) { Send(batch.ToArray()); batch.Clear(); Thread.Sleep(5); } };
@@ -409,6 +505,137 @@ namespace KiwiRemote
             var names = Shortcuts().Select(f => Path.GetFileNameWithoutExtension(f)).Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Take(400).ToList();
             return Ok($"Atalhos do menu Iniciar ({names.Count}), use o nome em open_app:\n" + string.Join("\n", names));
+        }
+
+        // ---- informações, endereços, área de transferência, esperar ----
+        static string ForegroundTitle()
+        {
+            var h = GetForegroundWindow();
+            int len = GetWindowTextLength(h);
+            if (len <= 0) return "";
+            var sb = new StringBuilder(len + 1);
+            GetWindowText(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        static Dictionary<string, object> Info()
+        {
+            var r = ScreenRect; var img = ImageSize;
+            string os = Environment.OSVersion.VersionString;
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    var name = k?.GetValue("ProductName") as string;
+                    var build = k?.GetValue("CurrentBuild") as string;
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        int b; if (int.TryParse(build, out b) && b >= 22000) name = name.Replace("Windows 10", "Windows 11");
+                        os = name + (string.IsNullOrEmpty(build) ? "" : $" (build {build})");
+                    }
+                }
+            }
+            catch { }
+            var ps = SystemInformation.PowerStatus;
+            string battery = (ps.BatteryChargeStatus & BatteryChargeStatus.NoSystemBattery) != 0 || ps.BatteryLifePercent > 1.0f
+                ? "sem bateria (na tomada)"
+                : $"{Math.Round(ps.BatteryLifePercent * 100)}%{(ps.PowerLineStatus == PowerLineStatus.Online ? ", carregando" : "")}";
+            var fg = ForegroundTitle();
+            var text = string.Join("\n", new[]
+            {
+                $"Nome: {Config.Current.Name}",
+                "Plataforma: windows",
+                $"Sistema: {os}",
+                $"Tela: {r.Width}x{r.Height} (monitores: {Screen.AllScreens.Length}, só o principal é visto)",
+                $"Screenshot: {img.Width}x{img.Height} (use estas coordenadas)",
+                $"Janela em foco: {(fg.Length > 0 ? fg : "(nenhuma)")}",
+                $"Bateria: {battery}",
+                $"KiwiRemote: {Application.ProductVersion}",
+            });
+            return Ok(text);
+        }
+
+        static Dictionary<string, object> OpenUrl(string url)
+        {
+            url = (url ?? "").Trim();
+            if (url.Length == 0) return Fail("Informe o endereço (https://...).");
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return Fail("Endereço inválido: use https://...");
+            var scheme = u.Scheme.ToLowerInvariant();
+            if (scheme != "http" && scheme != "https" && scheme != "mailto")
+                return Fail($"No PC só abro endereços http, https ou mailto (recebi \"{scheme}:\").");
+            return Launch(u.AbsoluteUri) ? Ok($"Abri {u.AbsoluteUri} no navegador.") : Fail("Não consegui abrir o endereço.");
+        }
+
+        static T OnSta<T>(Func<T> f)
+        {
+            T result = default(T); Exception err = null;
+            var t = new Thread(() => { try { result = f(); } catch (Exception e) { err = e; } });
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            if (!t.Join(5000)) throw new Exception("a área de transferência não respondeu");
+            if (err != null) throw err;
+            return result;
+        }
+
+        static Dictionary<string, object> ClipSet(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return Fail("Informe o texto.");
+            OnSta(() =>
+            {
+                for (int i = 0; i < 5; i++)
+                {
+                    try { Clipboard.SetText(text); return true; }
+                    catch (ExternalException) { Thread.Sleep(80); }
+                }
+                Clipboard.SetText(text);
+                return true;
+            });
+            return Ok($"Copiei {text.Length} caractere(s). Cole com ctrl+v.");
+        }
+
+        static Dictionary<string, object> ClipGet()
+        {
+            var t = OnSta(() => Clipboard.ContainsText() ? Clipboard.GetText() : "");
+            if (t.Length == 0) return Ok("A área de transferência está vazia (ou não tem texto).");
+            if (t.Length > 20000) t = t.Substring(0, 20000) + "\n(cortei: tinha mais)";
+            return Ok("Na área de transferência:\n" + t);
+        }
+
+        static List<string> WindowTitles()
+        {
+            var list = new List<string>();
+            EnumWindows((h, l) =>
+            {
+                if (!IsWindowVisible(h)) return true;
+                int len = GetWindowTextLength(h);
+                if (len <= 0) return true;
+                var sb = new StringBuilder(len + 1);
+                GetWindowText(h, sb, sb.Capacity);
+                list.Add(sb.ToString());
+                return list.Count < 200;
+            }, IntPtr.Zero);
+            return list;
+        }
+
+        static Dictionary<string, object> WaitFor(Dictionary<string, object> a)
+        {
+            var text = Json.Str(a, "text").Trim();
+            if (text.Length == 0) return Fail("Informe o texto a esperar.");
+            bool gone = Json.Bool(a, "gone");
+            double to = Json.Num(a, "timeout", 10);
+            if (double.IsNaN(to)) to = 10;
+            to = Math.Max(1, Math.Min(25, to));
+            var sw = Stopwatch.StartNew();
+            while (true)
+            {
+                bool seen = WindowTitles().Any(t => t.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0) || Uia.Find(text, 900) != null;
+                if (seen != gone)
+                    return Ok(gone ? $"\"{text}\" sumiu da tela ({sw.Elapsed.TotalSeconds:0.0} s)." : $"\"{text}\" apareceu ({sw.Elapsed.TotalSeconds:0.0} s).");
+                if (sw.Elapsed.TotalSeconds >= to)
+                    return Fail(gone ? $"\"{text}\" continua na tela depois de {to:0} s." : $"\"{text}\" não apareceu em {to:0} s (procurei nos títulos das janelas e na janela em foco).");
+                Thread.Sleep(400);
+            }
         }
     }
 }
